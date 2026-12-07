@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 import math
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
+
+SHANGHAI = timezone(timedelta(hours=8))
 
 
 PERIODS = {"intraday", "five_day", "daily", "weekly", "monthly"}
@@ -36,6 +39,7 @@ GLOBAL_INDEX_CODES = {
 STALE_MAX_AGE = 86_400
 CACHE_MAX_ENTRIES = 128
 CACHE_MAX_POINTS = 100_000
+_CACHE_LOCK = threading.Lock()
 _CACHE: OrderedDict[tuple, tuple[float, dict[str, Any]]] = OrderedDict()
 class ChartUnavailable(RuntimeError):
     """没有上游数据且没有可用缓存时抛出。"""
@@ -57,12 +61,19 @@ def normalize_asset_code(asset: str, code: str) -> str:
     return normalized
 
 
+def _shanghai_now() -> datetime:
+    return datetime.now(SHANGHAI)
+
+
 def clear_cache() -> None:
-    _CACHE.clear()
+    with _CACHE_LOCK:
+        _CACHE.clear()
 
 
 def _is_a_share_trading_time(now: datetime) -> bool:
     """Return whether a local Asia/Shanghai clock is inside an A-share session."""
+    if now.tzinfo is not None:
+        now = now.astimezone(SHANGHAI)
     if now.weekday() >= 5:
         return False
     minutes = now.hour * 60 + now.minute
@@ -71,7 +82,7 @@ def _is_a_share_trading_time(now: datetime) -> bool:
 
 def cache_ttl(period: str, now: datetime | None = None) -> int:
     """Short cache while prices move; reuse the closing snapshot after hours."""
-    current = now or datetime.now()
+    current = now if now is not None else _shanghai_now()
     if _is_a_share_trading_time(current):
         return 15 if period in {"intraday", "five_day"} else 60
     return 300 if period in {"intraday", "five_day"} else 21_600
@@ -181,7 +192,8 @@ def _aggregate(points: list[dict[str, Any]], granularity: str) -> list[dict[str,
             d = datetime.fromisoformat(point["time"]).date()
         except ValueError:
             continue
-        key = f"{d.year}-W{d.isocalendar().week:02d}" if granularity == "weekly" else f"{d.year}-{d.month:02d}"
+        iso = d.isocalendar()
+        key = f"{iso.year}-W{iso.week:02d}" if granularity == "weekly" else f"{d.year}-{d.month:02d}"
         groups.setdefault(key, []).append(point)
     out = []
     for rows in groups.values():
@@ -300,8 +312,9 @@ def _akshare_rows(
             sina = getattr(ak, "stock_zh_a_minute", None)
             if eastmoney is None or sina is None:
                 raise ChartUnavailable("AKShare 缺少 A 股分时接口")
-            end = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            start = (datetime.now() - timedelta(days=_request_window_days(period, count))).strftime("%Y-%m-%d %H:%M:%S")
+            now_bj = _shanghai_now()
+            end = now_bj.strftime("%Y-%m-%d %H:%M:%S")
+            start = (now_bj - timedelta(days=_request_window_days(period, count))).strftime("%Y-%m-%d %H:%M:%S")
             return _with_fallback(
                 lambda: sina(symbol=_stock_market_symbol(code), period="1", adjust=""),
                 lambda: eastmoney(symbol=code, start_date=start, end_date=end, period="1", adjust=""),
@@ -311,10 +324,11 @@ def _akshare_rows(
         sina = getattr(ak, "stock_zh_a_daily", None)
         if eastmoney is None or sina is None:
             raise ChartUnavailable("AKShare 缺少 A 股历史接口")
+        now_bj = _shanghai_now()
         start = "19900101" if scope == "full" else (
-            datetime.now() - timedelta(days=_request_window_days(period, count))
+            now_bj - timedelta(days=_request_window_days(period, count))
         ).strftime("%Y%m%d")
-        end = datetime.now().strftime("%Y%m%d")
+        end = now_bj.strftime("%Y%m%d")
         return _with_fallback(
             lambda: sina(symbol=_stock_market_symbol(code), start_date=start, end_date=end, adjust=adjust),
             lambda: eastmoney(symbol=code, period="daily", adjust=adjust, start_date=start, end_date=end),
@@ -325,8 +339,9 @@ def _akshare_rows(
         sina = getattr(ak, "stock_zh_a_minute", None)
         if eastmoney is None or sina is None:
             raise ChartUnavailable("AKShare 缺少指数分时接口")
-        end = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        start = (datetime.now() - timedelta(days=_request_window_days(period, count))).strftime("%Y-%m-%d %H:%M:%S")
+        now_bj = _shanghai_now()
+        end = now_bj.strftime("%Y-%m-%d %H:%M:%S")
+        start = (now_bj - timedelta(days=_request_window_days(period, count))).strftime("%Y-%m-%d %H:%M:%S")
         return _with_fallback(
             lambda: sina(symbol=INDEX_CODES[code][1], period="1", adjust=""),
             lambda: eastmoney(symbol=code, start_date=start, end_date=end, period="1"),
@@ -472,7 +487,7 @@ def _fetch_from_akshare(
             raise ChartUnavailable("上游未返回完整五日分时")
         points = [point for point in points if point["time"][:10] in sorted(dates)[-5:]]
     elif period == "intraday":
-        today = date.today().isoformat()
+        today = _shanghai_now().date().isoformat()
         today_points = [point for point in points if point["time"].startswith(today)]
         points = today_points or points[-240:]
     elif period in {"weekly", "monthly"}:
@@ -540,11 +555,12 @@ def get_chart(
     key = (asset, code, period, adjust, cache_count, scope)
     legacy_key = (asset, code, period, adjust)
     now = time.time()
-    cached_key = key if key in _CACHE else legacy_key if scope == "recent" else key
-    cached = _CACHE.get(cached_key)
-    if cached and not force and now - cached[0] < cache_ttl(period):
-        _CACHE.move_to_end(cached_key)
-        return cached[1]
+    with _CACHE_LOCK:
+        cached_key = key if key in _CACHE else legacy_key if scope == "recent" else key
+        cached = _CACHE.get(cached_key)
+        if cached and not force and now - cached[0] < cache_ttl(period):
+            _CACHE.move_to_end(cached_key)
+            return cached[1]
     try:
         fetched = _fetch_from_akshare(asset, code, period, adjust, count, scope)
         if isinstance(fetched, tuple) and len(fetched) == 3:
@@ -557,12 +573,17 @@ def get_chart(
             quote_points = points
         stale = False
     except Exception as exc:  # upstream is deliberately isolated from the detail cards
-        if cached and now - cached[0] <= STALE_MAX_AGE:
-            payload = dict(cached[1])
-            payload["stale"] = True
-            _CACHE.move_to_end(cached_key)
-            return payload
-        _CACHE.pop(cached_key, None)
+        with _CACHE_LOCK:
+            latest_cached = _CACHE.get(cached_key) or cached
+            if latest_cached and now - latest_cached[0] <= STALE_MAX_AGE:
+                payload = dict(latest_cached[1])
+                payload["stale"] = True
+                if cached_key in _CACHE:
+                    _CACHE.move_to_end(cached_key)
+                return payload
+            # Only delete if no newer request refreshed the cache entry while we were fetching
+            if cached and _CACHE.get(cached_key) is cached:
+                _CACHE.pop(cached_key, None)
         raise ChartUnavailable(str(exc)) from exc
     name = (
         INDEX_CODES[code][0]
@@ -581,7 +602,8 @@ def get_chart(
             "latestTime": points[-1]["time"] if points else None,
         },
     }
-    _CACHE[key] = (now, payload)
-    _CACHE.move_to_end(key)
-    _trim_cache()
+    with _CACHE_LOCK:
+        _CACHE[key] = (now, payload)
+        _CACHE.move_to_end(key)
+        _trim_cache()
     return payload

@@ -468,7 +468,11 @@ class SessionStore:
     def guest_sessions(self, now: float | None = None) -> list[dict]:
         now = float(self.clock() if now is None else now)
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM auth_session WHERE kind='guest' AND revoked=0 AND (expires_at<=? OR last_heartbeat<=?)", (now, now - 90)).fetchall()
+            rows = conn.execute(
+                "SELECT s.* FROM auth_session s JOIN principal p ON p.id=s.principal_id "
+                "WHERE s.kind='guest' AND (s.revoked=1 OR s.expires_at<=? OR s.last_heartbeat<=?)",
+                (now, now - 90),
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def record_legacy_import(self, principal: Principal, source_key: str, content: str, conversation_id: str) -> bool:

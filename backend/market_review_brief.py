@@ -110,9 +110,26 @@ class MarketReviewBriefService:
         current_hash = snapshot_hash(snapshot)
         existing = self._read(trading_date)
         previous = existing.get("brief") or (existing.get("review") or {}).get("brief") or {}
-        if previous.get("snapshotHash") == current_hash and previous.get("promptVersion") == PROMPT_VERSION:
+        if (
+            previous.get("status") == "generated"
+            and previous.get("snapshotHash") == current_hash
+            and previous.get("promptVersion") == PROMPT_VERSION
+        ):
             return previous
-        attempted_at = _now(self.now_fn()).isoformat(timespec="seconds")
+        now_dt = _now(self.now_fn())
+        attempted_at = now_dt.isoformat(timespec="seconds")
+        # Short cooldown after a failed attempt on the same snapshot, without blocking retries forever
+        if (
+            previous.get("lastAttemptStatus") == "unavailable"
+            and previous.get("lastAttemptHash") == current_hash
+            and previous.get("lastAttemptAt")
+        ):
+            try:
+                last_dt = datetime.fromisoformat(str(previous["lastAttemptAt"]))
+                if abs((now_dt - last_dt).total_seconds()) < 300:
+                    return previous
+            except ValueError:
+                pass
         if not brief_ready(snapshot):
             result = {"text": "", "status": "missing", "generatedAt": None, "lastAttemptAt": attempted_at,
                       "snapshotHash": current_hash, "promptVersion": PROMPT_VERSION}
@@ -141,10 +158,10 @@ class MarketReviewBriefService:
         except Exception as exc:  # noqa: BLE001 — model outage must not erase objective review
             if previous.get("status") == "generated" and previous.get("text"):
                 result = {**previous, "lastAttemptAt": attempted_at, "lastAttemptStatus": "unavailable",
-                          "lastError": str(exc)[:160], "snapshotHash": current_hash, "promptVersion": PROMPT_VERSION}
+                          "lastAttemptHash": current_hash, "lastError": str(exc)[:160]}
             else:
                 result = {"text": "", "status": "unavailable", "generatedAt": None, "lastAttemptAt": attempted_at,
-                          "lastAttemptStatus": "unavailable", "lastError": str(exc)[:160],
-                          "snapshotHash": current_hash, "promptVersion": PROMPT_VERSION}
+                          "lastAttemptStatus": "unavailable", "lastAttemptHash": current_hash,
+                          "lastError": str(exc)[:160], "snapshotHash": "", "promptVersion": PROMPT_VERSION}
         self._write(trading_date, snapshot, result)
         return result

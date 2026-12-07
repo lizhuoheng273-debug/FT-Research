@@ -271,13 +271,26 @@ class AihotClient:
         self.base_url = (base_url or os.environ.get("AIHOT_BASE_URL", DEFAULT_BASE_URL)).rstrip("/")
         self.timeout = timeout
         self._session = requests.Session()
+        self._cache_lock = threading.Lock()
         self._cache: dict[str, tuple[str | None, dict[str, Any]]] = {}
         self._checked: dict[str, float] = {}
+        self._cache_max_entries = 256
         self._image_lock = threading.Lock()
         self._image_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self._image_pending: set[str] = set()
         self._image_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="aihot-edition-image")
         self._cache_dir = Path(cache_dir or os.environ.get("AIHOT_CACHE_DIR", cache_path("aihot")))
+
+    def _put_mem_cache(self, key: str, etag: str | None, payload: dict[str, Any], *, touch_checked: bool = True) -> None:
+        with self._cache_lock:
+            self._cache.pop(key, None)
+            self._cache[key] = (etag, payload)
+            if touch_checked:
+                self._checked[key] = time.monotonic()
+            while len(self._cache) > self._cache_max_entries:
+                oldest = next(iter(self._cache))
+                self._cache.pop(oldest, None)
+                self._checked.pop(oldest, None)
 
     def _cache_path(self, key: str) -> Path:
         return self._cache_dir / (hashlib.sha256(key.encode()).hexdigest() + ".json")
@@ -294,37 +307,58 @@ class AihotClient:
     def _save_disk(self, key: str, etag: str | None, payload: dict[str, Any]) -> None:
         try:
             self._cache_dir.mkdir(parents=True, exist_ok=True)
-            self._cache_path(key).write_text(json.dumps({"etag": etag, "payload": payload}, ensure_ascii=False), encoding="utf-8")
+            target = self._cache_path(key)
+            tmp = target.with_name(f".{target.name}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps({"etag": etag, "payload": payload}, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, target)
+            # Prune disk cache if it grows beyond 500 files
+            files = sorted(self._cache_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for stale_file in files[500:]:
+                try:
+                    stale_file.unlink()
+                except OSError:
+                    pass
         except OSError:
             # Cache is an optimization; a read-only deployment still works.
             pass
 
-    def _get(self, path: str, params: dict[str, Any] | None = None, *, reuse_seconds: int = 0) -> dict[str, Any]:
+    def _get(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        reuse_seconds: int = 0,
+        validator: Any | None = None,
+    ) -> dict[str, Any]:
         key = path + "?" + "&".join(f"{k}={params[k]}" for k in sorted(params or {}))
-        etag, cached = self._cache.get(key, (None, None))
+        with self._cache_lock:
+            etag, cached = self._cache.get(key, (None, None))
+            checked_at = self._checked.get(key, float("-inf"))
         if cached is None:
             disk = self._load_disk(key)
             if disk:
                 etag, cached = disk
-                self._cache[key] = disk
+                self._put_mem_cache(key, etag, cached, touch_checked=False)
         headers = {"Accept": "application/json"}
         if etag:
             headers["If-None-Match"] = etag
-        if reuse_seconds and cached is not None and time.monotonic() - self._checked.get(key, float("-inf")) < reuse_seconds:
+        if reuse_seconds and cached is not None and time.monotonic() - checked_at < reuse_seconds:
             return {**cached, "stale": False}
         try:
             response = self._session.get(self.base_url + path, params=params, headers=headers, timeout=self.timeout)
             if response.status_code == 304 and cached is not None:
-                self._checked[key] = time.monotonic()
+                with self._cache_lock:
+                    self._checked[key] = time.monotonic()
                 return {**cached, "stale": False, "notModified": True}
             response.raise_for_status()
             payload = response.json()
-            if isinstance(payload, dict):
-                self._cache[key] = (response.headers.get("ETag"), payload)
-                self._checked[key] = time.monotonic()
-                self._save_disk(key, response.headers.get("ETag"), payload)
-                return {**payload, "stale": False}
-            raise RuntimeError("AI HOT 返回格式不是 JSON 对象")
+            if not isinstance(payload, dict):
+                raise RuntimeError("AI HOT 返回格式不是 JSON 对象")
+            if validator is not None:
+                validator(payload)
+            self._put_mem_cache(key, response.headers.get("ETag"), payload)
+            self._save_disk(key, response.headers.get("ETag"), payload)
+            return {**payload, "stale": False}
         except Exception:
             if cached is not None:
                 return {**cached, "stale": True}
@@ -356,19 +390,27 @@ class AihotClient:
         path, field, pattern, _, ttl = REPORT_PATHS[kind]
         if period != "latest" and not re.fullmatch(pattern, period):
             raise ValueError("报告期格式不正确")
-        payload = self._get(f"/api/v1/{path}/{period}", reuse_seconds=ttl)
-        report = payload.get("report")
-        if not isinstance(report, dict) or not re.fullmatch(pattern, str(report.get(field, ""))) or (
-            period != "latest" and report[field] != period
-        ):
-            raise ValueError("AIHOT 报告响应异常")
-        return {**payload, "period": report[field]}
+
+        def _validate(payload: dict[str, Any]) -> None:
+            report = payload.get("report")
+            if not isinstance(report, dict) or not re.fullmatch(pattern, str(report.get(field, ""))) or (
+                period != "latest" and report[field] != period
+            ):
+                raise ValueError("AIHOT 报告响应异常")
+
+        payload = self._get(f"/api/v1/{path}/{period}", reuse_seconds=ttl, validator=_validate)
+        _validate(payload)
+        return {**payload, "period": payload["report"][field]}
 
     def report_editions(self, kind: str) -> dict[str, Any]:
         path, field, pattern, limit, ttl = REPORT_PATHS[kind]
-        payload = self._get(f"/api/v1/{path}", {"limit": limit}, reuse_seconds=ttl)
-        if not isinstance(payload.get("items"), list):
-            raise ValueError("AIHOT 归档响应异常")
+
+        def _validate(payload: dict[str, Any]) -> None:
+            if not isinstance(payload.get("items"), list):
+                raise ValueError("AIHOT 归档响应异常")
+
+        payload = self._get(f"/api/v1/{path}", {"limit": limit}, reuse_seconds=ttl, validator=_validate)
+        _validate(payload)
         return {**payload, "items": [
             {**row, "period": row[field]} for row in payload["items"]
             if isinstance(row, dict) and re.fullmatch(pattern, str(row.get(field, "")))
@@ -424,13 +466,15 @@ class AihotClient:
             raise ValueError("条目 ID 格式不正确")
         norm_lang = "original" if lang == "original" else "zh"
         cache_key = f"/items/{item_id}?lang={norm_lang}"
-        _, cached = self._cache.get(cache_key, (None, None))
+        with self._cache_lock:
+            _, cached = self._cache.get(cache_key, (None, None))
+            checked_at = self._checked.get(cache_key, float("-inf"))
         if cached is None:
             disk = self._load_disk(cache_key)
             if disk:
                 _, cached = disk
-                self._cache[cache_key] = disk
-        if cached is not None and time.monotonic() - self._checked.get(cache_key, float("-inf")) < 900:
+                self._put_mem_cache(cache_key, None, cached, touch_checked=False)
+        if cached is not None and time.monotonic() - checked_at < 900:
             return {**cached, "stale": False}
         suffix = "/original" if norm_lang == "original" else ""
         page_url = f"{self.base_url}/items/{item_id}{suffix}"
@@ -442,8 +486,7 @@ class AihotClient:
             )
             response.raise_for_status()
             parsed = parse_aihot_item_html(response.content, item_id, page_url, lang=norm_lang)
-            self._cache[cache_key] = (None, parsed)
-            self._checked[cache_key] = time.monotonic()
+            self._put_mem_cache(cache_key, None, parsed)
             self._save_disk(cache_key, None, parsed)
             return {**parsed, "stale": False}
         except Exception:

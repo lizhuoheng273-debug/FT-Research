@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import hashlib
 import html
+import http.client
 import ipaddress
 import json
 import logging
 import os
 import re
 import socket
+import ssl
 import string
 import threading
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -110,6 +113,74 @@ def _host_is_blocked(hostname: str) -> bool:
     return bool(address.is_private or address.is_loopback or address.is_link_local or address.is_reserved or address.is_multicast or address.is_unspecified)
 
 
+def _resolve_public_ips(hostname: str, port: int) -> list[str]:
+    if not hostname or _host_is_blocked(hostname):
+        raise RssSecurityError("RSS URL 不允许访问本机、内网或云元数据地址")
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise RssSecurityError("RSS 域名无法解析") from exc
+    ips = list(dict.fromkeys(item[4][0] for item in infos))
+    if not ips or any(_host_is_blocked(ip) for ip in ips):
+        raise RssSecurityError("RSS 域名解析到了不允许访问的地址")
+    return ips
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connect strictly to DNS-validated public IPs to prevent DNS rebinding SSRF."""
+
+    def connect(self) -> None:
+        ips = _resolve_public_ips(self.host, self.port)
+        last_err: OSError | None = None
+        for ip in ips:
+            try:
+                self.sock = socket.create_connection((ip, self.port), self.timeout, self.source_address)
+                if self._tunnel_host:
+                    self._tunnel()
+                return
+            except OSError as exc:
+                last_err = exc
+        raise last_err or OSError("无法连接到已校验的公网地址")
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect strictly to DNS-validated public IPs while verifying TLS SNI & hostname."""
+
+    def connect(self) -> None:
+        ips = _resolve_public_ips(self.host, self.port)
+        last_err: OSError | None = None
+        for ip in ips:
+            raw_sock = None
+            try:
+                raw_sock = socket.create_connection((ip, self.port), self.timeout, self.source_address)
+                server_hostname = self._tunnel_host if self._tunnel_host else self.host
+                if self._tunnel_host:
+                    self.sock = raw_sock
+                    self._tunnel()
+                    raw_sock = self.sock
+                ctx = self._context if getattr(self, "_context", None) is not None else ssl.create_default_context()
+                self.sock = ctx.wrap_socket(raw_sock, server_hostname=server_hostname)
+                return
+            except OSError as exc:
+                if raw_sock is not None:
+                    try:
+                        raw_sock.close()
+                    except OSError:
+                        pass
+                last_err = exc
+        raise last_err or OSError("无法连接到已校验的公网 HTTPS 地址")
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):  # type: ignore[override]
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):  # type: ignore[override]
+        return self.do_open(_PinnedHTTPSConnection, req, context=ssl.create_default_context())
+
+
 def validate_public_url(value: str, *, resolve_dns: bool = True) -> str:
     """Validate a URL before every request and return its normalized form."""
     raw = (value or "").strip()
@@ -124,13 +195,11 @@ def validate_public_url(value: str, *, resolve_dns: bool = True) -> str:
     if not parts.hostname or _host_is_blocked(parts.hostname):
         raise RssSecurityError("RSS URL 不允许访问本机、内网或云元数据地址")
     if resolve_dns:
-        try:
-            addresses = {item[4][0] for item in socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM)}
-        except OSError as exc:
-            raise RssSecurityError("RSS 域名无法解析") from exc
-        if not addresses or any(_host_is_blocked(address) for address in addresses):
-            raise RssSecurityError("RSS 域名解析到了不允许访问的地址")
+        _resolve_public_ips(parts.hostname, parts.port or (443 if parts.scheme.lower() == "https" else 80))
     return normalize_url(raw)
+
+
+_DEFAULT_VALIDATE_PUBLIC_URL = validate_public_url
 
 
 class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -360,7 +429,10 @@ def fetch_url(url: str, *, data: bytes | None = None, extra_headers: dict[str, s
     # Cache identity normalizes trailing slashes, but request paths must not:
     # some publishers (including Baijing's POST API) treat them differently.
     request = urllib.request.Request(url.strip(), data=data, headers=headers)
-    opener = urllib.request.build_opener(SafeRedirectHandler(deadline))
+    handlers: list[urllib.request.BaseHandler] = [SafeRedirectHandler(deadline)]
+    if validate_public_url is _DEFAULT_VALIDATE_PUBLIC_URL:
+        handlers.extend((urllib.request.ProxyHandler({}), _PinnedHTTPHandler(), _PinnedHTTPSHandler()))
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(request, timeout=min(CONNECT_TIMEOUT, max(0.01, deadline - time.monotonic()))) as response:
             content_length = int(response.headers.get("Content-Length", "0") or 0)

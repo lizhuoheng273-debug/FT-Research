@@ -331,7 +331,7 @@ def _parse_rss_feed(raw: bytes, spec: DailySourceSpec, *, now: datetime) -> list
 
 def _parse_json_source(data: Any, spec: DailySourceSpec, *, now: datetime) -> list[dict[str, Any]]:
     cutoff = now.astimezone(UTC) - timedelta(days=5)
-    raw_list: list[dict[str, Any]] = []
+    raw_list: list[dict[str, Any]] | None = None
     if isinstance(data, list):
         raw_list = [r for r in data if isinstance(r, dict)]
     elif isinstance(data, dict):
@@ -345,8 +345,10 @@ def _parse_json_source(data: Any, spec: DailySourceSpec, *, now: datetime) -> li
                     if isinstance(val.get(kk), list):
                         raw_list = [r for r in val[kk] if isinstance(r, dict)]
                         break
-                if raw_list:
+                if raw_list is not None:
                     break
+    if raw_list is None:
+        raise ValueError(f"JSON source {spec.source_id} returned unrecognized structure")
 
     rows: list[dict[str, Any]] = []
     seen_urls: set[str] = set()

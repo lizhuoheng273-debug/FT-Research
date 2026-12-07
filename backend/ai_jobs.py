@@ -68,6 +68,7 @@ class RunManager:
         self.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="ft-ai")
         self.slots = threading.BoundedSemaphore(max_workers + queue_size)
         self.controls: dict[str, RunControl] = {}
+        self.control_owners: dict[str, str] = {}
         self.lock = threading.RLock()
         self.store.recover_interrupted()
 
@@ -86,14 +87,15 @@ class RunManager:
         control = RunControl(lambda: self.limits.reserve(principal, ip, run["id"]))
         with self.lock:
             self.controls[run["id"]] = control
-        self.executor.submit(self._execute, principal, run["id"], control)
+            self.control_owners[run["id"]] = principal.id
+        self.executor.submit(self._execute, principal, run["id"], control, ip)
         return run
 
-    def _execute(self, principal, run_id: str, control: RunControl) -> None:
+    def _execute(self, principal, run_id: str, control: RunControl, ip: str = "unknown") -> None:
         stream = None
         try:
             run = self.store.run_for_principal(principal, run_id)
-            self.limits.reserve(principal, "worker", run_id)
+            self.limits.reserve(principal, ip, run_id)
             if not self.store.transition_run(run_id, "queued", "running"):
                 return
             stream = buffered_events(self.runner(run, control), control, run["deadline"], self.clock)
@@ -130,6 +132,7 @@ class RunManager:
             finally:
                 with self.lock:
                     self.controls.pop(run_id, None)
+                    self.control_owners.pop(run_id, None)
                 self.slots.release()
 
     def cancel(self, principal, run_id: str) -> bool:
@@ -143,14 +146,12 @@ class RunManager:
         return self.store.finish_run(run_id, "stopped", {"message": "已停止，已保留部分回答"}) or self.store.run_for_principal(principal, run_id)["status"] == "stopped"
 
     def purge_guest(self, principal_id: str) -> None:
-        try:
-            principal = self.store.principal_by_id(principal_id)
-        except NotFound:
-            return
         with self.lock:
-            ids = [run_id for run_id, control in self.controls.items() if self.store.run_for_principal(principal, run_id)["status"] in {"queued", "running"}]
+            ids = [run_id for run_id, owner_id in self.control_owners.items() if owner_id == principal_id]
             for run_id in ids:
-                self.controls[run_id].cancel()
+                control = self.controls.get(run_id)
+                if control:
+                    control.cancel()
         self.store.purge_guest(principal_id)
 
     def tick(self) -> None:
@@ -163,13 +164,13 @@ class RunManager:
             with self.store._connect() as conn:
                 runs = conn.execute("SELECT id,status FROM run WHERE principal_id=? AND status IN ('queued','running')", (principal.id,)).fetchall()
             for run in runs:
-                if session["last_heartbeat"] + 90 <= now:
+                if session.get("revoked") or session["last_heartbeat"] + 90 <= now:
                     try:
                         self.cancel(principal, run["id"])
                     except NotFound:
                         pass
-            if session["expires_at"] <= now or session["last_heartbeat"] + 1800 <= now:
-                self.store.purge_guest(principal.id)
+            if session.get("revoked") or session["expires_at"] <= now or session["last_heartbeat"] + 1800 <= now:
+                self.purge_guest(principal.id)
 
     def shutdown(self) -> None:
         self.executor.shutdown(wait=True, cancel_futures=False)

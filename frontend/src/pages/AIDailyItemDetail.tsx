@@ -173,7 +173,7 @@ export function AIDailyItemDetail() {
             {detail && (
               <AskAiButton
                 context={context}
-                workspaceSource="ai-news"
+                workspaceSource="ai-daily"
                 workspaceEventId={itemId}
                 workspaceSnapshot={{
                   title: detail.title,

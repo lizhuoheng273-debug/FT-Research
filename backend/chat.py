@@ -309,36 +309,58 @@ def _iter_sse_deltas(resp):
     first_event = True
     first_content = True
     seen_phases = set()
+    seen_done = False
+    finish_reason = None
+
+    def _parse_data_line(line: str):
+        nonlocal first_event, first_content, seen_done, finish_reason
+        if not line.startswith("data:"):
+            return None
+        data = line[5:].strip()
+        if data == "[DONE]":
+            seen_done = True
+            return "DONE"
+        try:
+            j = json.loads(data)
+        except json.JSONDecodeError:
+            return None
+        choices = j.get("choices") or []
+        if not choices:
+            return None
+        if choices[0].get("finish_reason"):
+            finish_reason = str(choices[0]["finish_reason"])
+        delta = choices[0].get("delta") or {}
+        if first_event:
+            _stream_log.info("AI first upstream delta after headers: %.3fs", time.monotonic() - started)
+            first_event = False
+        if delta.get("content") and first_content:
+            _stream_log.info("AI first upstream text after headers: %.3fs", time.monotonic() - started)
+            first_content = False
+        phase = "output" if delta.get("content") else "reasoning" if delta.get("reasoning_content") else "planning" if delta.get("tool_calls") else "metadata"
+        if phase not in seen_phases:
+            seen_phases.add(phase)
+            _stream_log.info("AI upstream phase after headers: phase=%s elapsed=%.3fs", phase, time.monotonic() - started)
+        return delta
+
     for chunk in resp.iter_content(chunk_size=None):
         if not chunk:
             continue
         buf += chunk
         while b"\n" in buf:
             raw, buf = buf.split(b"\n", 1)
-            line = raw.decode("utf-8", errors="replace").strip()
-            if not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
+            parsed = _parse_data_line(raw.decode("utf-8", errors="replace").strip())
+            if parsed == "DONE":
                 return
-            try:
-                j = json.loads(data)
-            except json.JSONDecodeError:
-                continue
-            choices = j.get("choices") or []
-            if choices:
-                delta = choices[0].get("delta") or {}
-                if first_event:
-                    _stream_log.info("AI first upstream delta after headers: %.3fs", time.monotonic() - started)
-                    first_event = False
-                if delta.get("content") and first_content:
-                    _stream_log.info("AI first upstream text after headers: %.3fs", time.monotonic() - started)
-                    first_content = False
-                phase = "output" if delta.get("content") else "reasoning" if delta.get("reasoning_content") else "planning" if delta.get("tool_calls") else "metadata"
-                if phase not in seen_phases:
-                    seen_phases.add(phase)
-                    _stream_log.info("AI upstream phase after headers: phase=%s elapsed=%.3fs", phase, time.monotonic() - started)
-                yield delta
+            if parsed is not None:
+                yield parsed
+    if buf.strip():
+        parsed = _parse_data_line(buf.decode("utf-8", errors="replace").strip())
+        if parsed == "DONE":
+            return
+        if parsed is not None:
+            yield parsed
+    if not seen_done and finish_reason not in {"stop", "length", "tool_calls", "function_call", "content_filter"}:
+        raise RuntimeError("上游模型流意外中断，未收到结束标记")
 
 
 def _stream_round(resp):
@@ -349,13 +371,22 @@ def _stream_round(resp):
             resp.close()
 
 
-def run_chat_stream(cfg: dict, user_messages: list, context: str = "", analysis_scope: research_framework.AnalysisScope = "general", allowed_tool_names: set[str] | None = None):
+def run_chat_stream(
+    cfg: dict,
+    user_messages: list,
+    context: str = "",
+    analysis_scope: research_framework.AnalysisScope = "general",
+    allowed_tool_names: set[str] | None = None,
+    on_llm_call=None,
+):
     """API 接入流式：function-calling 循环，边流答案边推工具调用事件。"""
     messages = [{"role": "system", "content": build_system_prompt(context, analysis_scope, user_messages)}]
     messages.extend(user_messages)
     trace: list[dict] = []
 
     for rnd in range(1, MAX_ROUNDS + 1):
+        if on_llm_call is not None:
+            on_llm_call()
         yield {"type": "progress", "payload": {"phase": "model", "status": "running", "message": "模型分析中…"}}
         resp = _call_llm_stream(cfg, messages, use_tools=True)
         content_parts: list[str] = []
@@ -459,6 +490,8 @@ def run_chat_stream(cfg: dict, user_messages: list, context: str = "", analysis_
             })
 
     # Keep the final no-tool synthesis streaming too.
+    if on_llm_call is not None:
+        on_llm_call()
     yield {"type": "progress", "payload": {"phase": "model", "status": "running", "message": "数据已整理，正在生成最终回答…"}}
     resp = _call_llm_stream(cfg, messages, use_tools=False)
     try:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sqlite3
 import sys
@@ -14,13 +15,19 @@ from session_store import SessionStore
 def export_owner(source: Path, target: Path) -> None:
     if target.exists():
         raise SystemExit(f"refusing to overwrite existing backup: {target}")
-    source_conn = sqlite3.connect(source)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_target = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    if tmp_target.exists():
+        tmp_target.unlink()
+    source_conn = sqlite3.connect(source, isolation_level=None)
     source_conn.row_factory = sqlite3.Row
     try:
+        # Pin a single consistent SQLite read snapshot across all exported tables
+        source_conn.execute("BEGIN")
         owner = source_conn.execute("SELECT * FROM principal WHERE kind='owner'").fetchone()
         if not owner:
             raise SystemExit("source has no owner")
-        target_store = SessionStore(target)
+        target_store = SessionStore(tmp_target)
         with target_store._connect() as dest:
             dest.execute("INSERT INTO principal(id,kind,created_at,expires_at) VALUES(?,?,?,?)", tuple(owner))
             conversations = source_conn.execute("SELECT * FROM conversation WHERE principal_id=? AND deleted_at IS NULL", (owner["id"],)).fetchall()
@@ -41,8 +48,29 @@ def export_owner(source: Path, target: Path) -> None:
                         dest.execute("INSERT INTO run_event VALUES(?,?,?,?,?)", tuple(row))
                 for row in source_conn.execute(f"SELECT * FROM legacy_import WHERE principal_id=? AND conversation_id IN ({marks})", [owner["id"], *ids]):
                     dest.execute("INSERT INTO legacy_import VALUES(?,?,?,?,?)", tuple(row))
+            fk_issues = dest.execute("PRAGMA foreign_key_check").fetchall()
+            if fk_issues:
+                raise RuntimeError(f"backup foreign key check failed: {fk_issues[:3]}")
+        try:
+            # Atomic publish that refuses to overwrite an existing target even under concurrent exports
+            os.link(tmp_target, target)
+            tmp_target.unlink()
+        except FileExistsError as exc:
+            raise SystemExit(f"refusing to overwrite existing backup: {target}") from exc
+    except Exception:
+        for stale in (tmp_target, Path(f"{tmp_target}-wal"), Path(f"{tmp_target}-shm")):
+            if stale.exists():
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+        raise
     finally:
-        source_conn.close()
+        try:
+            if source_conn.in_transaction:
+                source_conn.execute("ROLLBACK")
+        finally:
+            source_conn.close()
 
 
 def restore_backup(source: Path, target: Path) -> None:

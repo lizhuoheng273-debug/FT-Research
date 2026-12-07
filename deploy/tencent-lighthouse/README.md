@@ -39,8 +39,8 @@ git --version
 ```bash
 sudo mkdir -p /opt/ft-research
 sudo chown "$USER":"$USER" /opt/ft-research
-git clone git@github.com:lizhuoheng273-debug/FT-Research.git /opt/ft-research/app
-cd /opt/ft-research/app
+git clone git@github.com:lizhuoheng273-debug/FT-Research.git /opt/ft-research
+cd /opt/ft-research
 git switch main
 ```
 
@@ -49,14 +49,14 @@ git switch main
 复制模板：
 
 ```bash
-cd /opt/ft-research/app/deploy/tencent-lighthouse
+cd /opt/ft-research/deploy/tencent-lighthouse
 cp .env.example .env
 ```
 
 生成管理员密码哈希。密码输入时终端不会显示字符，这是正常的：
 
 ```bash
-cd /opt/ft-research/app
+cd /opt/ft-research
 python3 scripts/owner_password.py
 ```
 
@@ -73,7 +73,7 @@ python3 scripts/owner_password.py
 在启动前运行强制检查：
 
 ```bash
-cd /opt/ft-research/app
+cd /opt/ft-research
 python3 scripts/production_preflight.py deploy/tencent-lighthouse/.env
 ```
 
@@ -82,14 +82,14 @@ python3 scripts/production_preflight.py deploy/tencent-lighthouse/.env
 ## 5. 首次部署
 
 ```bash
-cd /opt/ft-research/app
+cd /opt/ft-research
 python3 scripts/lighthouse_ops.py deploy
 ```
 
 查看状态和日志：
 
 ```bash
-cd /opt/ft-research/app/deploy/tencent-lighthouse
+cd /opt/ft-research/deploy/tencent-lighthouse
 docker compose ps
 docker compose logs --tail=200 ft-research
 docker compose logs --tail=100 caddy
@@ -103,7 +103,7 @@ curl -fsS https://research.vincentli-website.com/api/health
 先备份，再从 `main` 快进更新并重新构建：
 
 ```bash
-cd /opt/ft-research/app
+cd /opt/ft-research
 python3 scripts/lighthouse_ops.py backup
 python3 scripts/lighthouse_ops.py update
 ```

@@ -114,13 +114,11 @@ export function createConversationClient(api: Api) {
     state.abort?.abort();
     const controller = new AbortController();
     state.abort = controller;
-    let terminalSeen = false;
     const clearController = () => {
       if (state.abort === controller) state.abort = undefined;
     };
     void api.events(runId, state.lastSeq, (event) => {
       if (controller.signal.aborted || states.get(state.conversation.id) !== state || event.runId !== state.activeRunId || event.seq <= state.lastSeq || state.pending.has(event.seq)) return;
-      if (event.type === 'done' || event.type === 'stopped' || event.type === 'error' || event.type === 'interrupted') terminalSeen = true;
       state.pending.set(event.seq, event);
       while (state.pending.has(state.lastSeq + 1)) {
         const next = state.pending.get(state.lastSeq + 1)!;
@@ -152,8 +150,9 @@ export function createConversationClient(api: Api) {
       }
     }, controller.signal).then(() => {
       if (controller.signal.aborted || state.activeRunId !== runId) { clearController(); return; }
-      if (!terminalSeen && retriesLeft > 0) { clearController(); subscribe(state, runId, retriesLeft - 1); return; }
-      if (!terminalSeen) failStream(state, runId);
+      // Stream ended before a terminal event was applied in-sequence (activeRunId still equals runId)
+      if (retriesLeft > 0) { clearController(); subscribe(state, runId, retriesLeft - 1); return; }
+      failStream(state, runId);
       clearController();
     }).catch((error: any) => {
       if (controller.signal.aborted || state.activeRunId !== runId) { clearController(); return; }
@@ -219,8 +218,15 @@ export function createConversationClient(api: Api) {
       }
       return;
     }
-    await api.cancel(runId);
+    const cancelResult = await api.cancel(runId);
     if (state.requestVersion !== requestVersion || state.activeRunId !== runId) return;
+    if (cancelResult && cancelResult.ok === false) {
+      // Run already reached a terminal state on the server; let the active stream deliver the final status
+      if (!state.abort) {
+        subscribe(state, runId);
+      }
+      return;
+    }
     state.abort?.abort();
     state.activeRunId = null;
     state.status = 'stopped';

@@ -63,23 +63,44 @@ export function FinancialNewsDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tocOpen, setTocOpen] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
 
-  const load = () => {
+  const load = () => setReloadTick((value) => value + 1);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const matchedFallback = fallback && (fallback.id === eventId || !eventId) ? adaptLegacy(fallback) : null;
+    setDetail(matchedFallback);
     setLoading(true);
     setError(null);
+    setTocOpen(false);
     api
-      .financialNewsReportDetail(eventId)
-      .then(setDetail)
-      .catch(() =>
-        api
-          .financialNewsEvent(eventId)
-          .then((legacy) => setDetail(adaptLegacy(legacy)))
-          .catch((reason) => setError(reason instanceof Error ? reason.message : "资讯详情暂不可用")),
-      )
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(load, [eventId]);
+      .financialNewsReportDetail(eventId, controller.signal)
+      .then((data) => {
+        if (!cancelled) setDetail(data);
+      })
+      .catch((firstErr) => {
+        if (cancelled || controller.signal.aborted) return;
+        return api
+          .financialNewsEvent(eventId, controller.signal)
+          .then((legacy) => {
+            if (!cancelled) setDetail(adaptLegacy(legacy));
+          })
+          .catch((reason) => {
+            if (cancelled || controller.signal.aborted) return;
+            const err = reason ?? firstErr;
+            setError(err instanceof Error ? err.message : "资讯详情暂不可用");
+          });
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [eventId, reloadTick]);
 
   const context = useMemo(
     () =>

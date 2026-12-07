@@ -51,9 +51,9 @@ from market_review_brief import MarketReviewBriefService
 from market_review_scheduler import PostCloseReviewScheduler
 from rss import RssFetchError, RssSecurityError, rss_catalog
 from ai_jobs import RunCleanupScheduler, RunManager
-from ai_limits import Limits
+from ai_limits import LimitExceeded, Limits
 from auth import AuthService
-from auth_routes import install_auth_routes, require_owner, require_principal
+from auth_routes import enforce_write_csrf, install_auth_routes, require_owner, require_principal
 from conversation_routes import install_conversation_routes
 from route_policy import allowed_tools, policy_for
 from session_store import SessionStore, NotFound
@@ -112,7 +112,10 @@ app = FastAPI(title="FT-Research API", version=__version__, lifespan=lifespan)
 _session_data_dir = os.environ.get("VR_DATA_DIR", str(Path.home() / ".vibe-research"))
 session_store = SessionStore(Path(_session_data_dir) / "sessions.sqlite3")
 app.state.store = session_store
-_owner_hash = os.environ.get("FT_OWNER_PASSWORD_HASH", "").strip()
+_owner_hash = (
+    os.environ.get("FT_OWNER_PASSWORD_HASH", "").strip()
+    or glm_config._read_env_file().get("FT_OWNER_PASSWORD_HASH", "").strip()
+)
 app.state.auth = AuthService(session_store, _owner_hash) if _owner_hash else None
 app.state.secure_cookie = os.environ.get("FT_AUTH_SECURE_COOKIE", "false").lower() in {"1", "true", "yes"}
 app.state.allowed_origins = {item.strip() for item in os.environ.get("FT_ALLOWED_ORIGINS", "").split(",") if item.strip()}
@@ -132,7 +135,17 @@ def _background_runner(run, control):
     history.append({"role": "user", "content": run["question"]})
     requested_scope = (run.get("context") or {}).get("analysisScope", "general")
     analysis_scope = requested_scope if requested_scope in {"general", "market", "index", "sector", "stock"} else "general"
-    for event in chat_layer.run_chat_stream(cfg, history, context, analysis_scope=analysis_scope, allowed_tool_names=allowed_tools(principal)):
+    first_call = True
+
+    def _charge_call():
+        nonlocal first_call
+        # First upstream call is already reserved in RunManager._execute; charge each subsequent tool/synthesis round
+        if first_call:
+            first_call = False
+            return
+        control.reserve()
+
+    for event in chat_layer.run_chat_stream(cfg, history, context, analysis_scope=analysis_scope, allowed_tool_names=allowed_tools(principal), on_llm_call=_charge_call):
         if control.cancelled:
             return
         payload = dict(event.get("payload") or {})
@@ -538,7 +551,7 @@ def ai_report_period(kind: str, period: str, refresh: bool = Query(False), force
 
 
 @app.post("/api/chat")
-def chat(req: ChatReq):
+def chat(req: ChatReq, request: Request = None):  # type: ignore[assignment]
     """系统 AI 对话，**流式** NDJSON（每行一个事件 {type: tool|delta|done|error}）。
 
     - API 接入：OpenAI 兼容 function-calling，边流答案边推工具调用事件。
@@ -550,11 +563,39 @@ def chat(req: ChatReq):
     cfg = glm_config.load_glm_config()
     if not cfg["apiKey"]:
         raise HTTPException(400, "GLM 尚未配置：请在 backend/.env 设置 GLM_API_KEY")
-    is_cli = False
+    allowed_tool_names: set[str] | None = None
+    on_llm_call = None
+    public_demo = os.environ.get("FT_PUBLIC_DEMO", "false").lower() in {"1", "true", "yes"}
+    if public_demo and request is not None and getattr(request.app.state, "auth", None) is not None:
+        enforce_write_csrf(request)
+        principal = require_principal(request)
+        client_ip = request.client.host if request.client else "unknown"
+        limiter = Limits(request.app.state.auth.store)
+        try:
+            limiter.reserve_question(principal)
+            limiter.reserve(principal, client_ip)
+        except LimitExceeded as exc:
+            raise HTTPException(429, str(exc)) from exc
+        allowed_tool_names = allowed_tools(principal)
+        first_round = True
+
+        def _charge_legacy():
+            nonlocal first_round
+            if first_round:
+                first_round = False
+                return
+            limiter.reserve(principal, client_ip)
+
+        on_llm_call = _charge_legacy
 
     def gen():
         try:
-            if req.analysis_scope != "general":
+            if allowed_tool_names is not None:
+                if req.analysis_scope != "general":
+                    events = chat_layer.run_chat_stream(cfg, req.messages, req.context, req.analysis_scope, allowed_tool_names=allowed_tool_names, on_llm_call=on_llm_call)
+                else:
+                    events = chat_layer.run_chat_stream(cfg, req.messages, req.context, allowed_tool_names=allowed_tool_names, on_llm_call=on_llm_call)
+            elif req.analysis_scope != "general":
                 events = chat_layer.run_chat_stream(cfg, req.messages, req.context, req.analysis_scope)
             else:
                 events = chat_layer.run_chat_stream(cfg, req.messages, req.context)
@@ -600,7 +641,7 @@ class DebateReq(BaseModel):
 
 
 @app.post("/api/debate")
-def debate(req: DebateReq):
+def debate(req: DebateReq, request: Request = None):  # type: ignore[assignment]
     """多空辩论：后端先拉客观事实底稿，再让多方 / 空方 / 中立主持依次发言，**流式** NDJSON。
 
     刻意不产出买卖结论——终点是「分歧点 + 验证清单」，判断留给用户自己。
@@ -609,6 +650,17 @@ def debate(req: DebateReq):
     cfg = glm_config.load_glm_config()
     if not cfg.get("apiKey"):
         raise HTTPException(400, "尚未配置后台 GLM，请先在后端配置 GLM_API_KEY")
+    public_demo = os.environ.get("FT_PUBLIC_DEMO", "false").lower() in {"1", "true", "yes"}
+    if public_demo and request is not None and getattr(request.app.state, "auth", None) is not None:
+        enforce_write_csrf(request)
+        principal = require_principal(request)
+        client_ip = request.client.host if request.client else "unknown"
+        limiter = Limits(request.app.state.auth.store)
+        try:
+            limiter.reserve_question(principal)
+            limiter.reserve(principal, client_ip)
+        except LimitExceeded as exc:
+            raise HTTPException(429, str(exc)) from exc
     rounds = 2 if req.rounds >= 2 else 1
     control = debate_layer.DebateControl()
     events = debate_layer.run_debate_stream(cfg, code, rounds, control=control)

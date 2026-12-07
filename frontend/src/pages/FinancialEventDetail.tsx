@@ -19,18 +19,33 @@ export function FinancialEventDetail() {
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
+  const [reloadTick, setReloadTick] = useState(0);
 
-  const load = () => {
+  const load = () => setReloadTick((value) => value + 1);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    setEvent(null);
     setLoading(true);
     setError(null);
     api
-      .financialNewsTrackedEvent(storyId)
-      .then(setEvent)
-      .catch((reason) => setError(reason instanceof Error ? reason.message : "事件脉络暂不可用"))
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(load, [storyId]);
+      .financialNewsTrackedEvent(storyId, controller.signal)
+      .then((data) => {
+        if (!cancelled) setEvent(data);
+      })
+      .catch((reason) => {
+        if (cancelled || controller.signal.aborted) return;
+        setError(reason instanceof Error ? reason.message : "事件脉络暂不可用");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [storyId, reloadTick]);
 
   const context = useMemo(
     () =>

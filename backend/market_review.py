@@ -172,6 +172,17 @@ def extract_official_stock_amount(rows: Any) -> int | None:
     """
     candidates: list[float] = []
     for row in _records(rows):
+        # SSE stock_sse_deal_daily returns vertical metric rows keyed by "单日情况"
+        # (e.g. 总市值 / 流通市值 / 成交量 / 成交金额 in 亿元) under column "股票".
+        if "单日情况" in row:
+            metric = str(row.get("单日情况") or "")
+            if not any(word in metric for word in ("成交金额", "成交额")):
+                continue
+            stock_val = _as_number(row.get("股票"))
+            if stock_val is not None:
+                mult = _unit_multiplier(metric) if any(u in metric for u in ("亿元", "万元", "万")) else 100_000_000
+                candidates.append(stock_val * mult)
+            continue
         values = [str(value) for value in row.values() if value not in (None, "")]
         text = " ".join(values)
         excluded = any(word in text for word in ("基金", "债券", "回购", "期权", "权证"))
@@ -179,7 +190,7 @@ def extract_official_stock_amount(rows: Any) -> int | None:
         stock_label = "股票" in category or any("股票" in str(key) for key in row)
         if excluded or not stock_label:
             continue
-        amount_items = [(str(key), value) for key, value in row.items() if any(word in str(key) for word in ("成交金额", "成交额", "成交金额", "金额"))]
+        amount_items = [(str(key), value) for key, value in row.items() if any(word in str(key) for word in ("成交金额", "成交额", "金额"))]
         if not amount_items:
             amount_items = [(str(key), value) for key, value in row.items() if "股票" in str(key)]
         for key, value in amount_items:

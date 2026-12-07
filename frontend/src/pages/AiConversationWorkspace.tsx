@@ -42,7 +42,7 @@ export function AiConversationWorkspace() {
   const source = parseSource(params.get("source"));
   const conversationId = params.get("conversationId") || undefined;
   const date = params.get("date") || "";
-  const eventId = source === "ai-news" ? params.get("eventId") || "" : "";
+  const eventId = params.get("eventId") || "";
   const routeState = (location.state || {}) as WorkspaceRouteState;
   const storySnapshot = readStorySnapshot(routeState.storySnapshot);
   const initialStoryContext = eventId && storySnapshot ? buildAiNewsStoryContext({}, storySnapshot) : undefined;
@@ -81,7 +81,23 @@ export function AiConversationWorkspace() {
         const items = Array.isArray(feed.items) ? feed.items : [];
         return [`来源：AI 热点资讯`, `热点：${topics.map((item) => `${item.rank || ""}. ${item.title || "未命名热点"}（${item.source || "未知来源"}）`).join("；") || "暂无"}`, `订阅资讯：${items.slice(0, 20).map((item: { title?: string; source?: string }) => `${item.title || "未命名资讯"}（${item.source || "未知来源"}）`).join("；") || "暂无"}`].join("\n");
       })
-      : Promise.resolve(`来源：AI 日报${date ? `\n日期：${date}` : ""}\n当前会话从 AI 日报入口进入，具体报告内容按问题读取。`);
+      : eventId
+        ? read(`/ai/reports/items/${encodeURIComponent(eventId)}`).then((body) => {
+          const item = (body.data && typeof body.data === "object" ? body.data : body) as Record<string, any>;
+          const title = String(item.title || storySnapshot?.title || "AI 日报条目");
+          const parts = [
+            `来源：AI 日报`,
+            `标题：${title}`,
+            item.sourceName ? `媒体：${item.sourceName}` : "",
+            item.publishedAt ? `发布时间：${item.publishedAt}` : "",
+            item.digest ? `摘要：${item.digest}` : storySnapshot?.summary ? `摘要：${storySnapshot.summary}` : "",
+            item.reason ? `入选理由：${item.reason}` : "",
+            item.bodyMarkdown ? `正文节选：\n${String(item.bodyMarkdown).slice(0, 2600)}` : "",
+            item.originalUrl ? `原文链接：${item.originalUrl}` : storySnapshot?.originalUrl ? `原文链接：${storySnapshot.originalUrl}` : "",
+          ].filter(Boolean);
+          return { title, text: parts.join("\n") };
+        })
+        : Promise.resolve(`来源：AI 日报${date ? `\n日期：${date}` : ""}\n当前会话从 AI 日报入口进入，具体报告内容按问题读取。`);
     request.then((value) => {
       if (cancelled || version !== requestVersion.current) return;
       if (typeof value === "string") setContext(value);
@@ -100,9 +116,13 @@ export function AiConversationWorkspace() {
 
   useEffect(() => load(), [source, date, eventId]);
 
-  const conversationKey = source === "ai-news" ? `ai:ai-news:${eventId || "latest"}` : `ai:${source}:${date || "latest"}`;
+  const conversationKey = source === "ai-news"
+    ? `ai:ai-news:${eventId || "latest"}`
+    : eventId
+      ? `ai:ai-daily:${eventId}`
+      : `ai:${source}:${date || "latest"}`;
   const fallbackContextReady = Boolean(eventId && hasMeaningfulStorySnapshot(storySnapshot));
-  const session = useAiChatSession({ conversationKey, conversationId, context, contextReady: fallbackContextReady || (!loading && !error), analysisScope: "general", source: { type: source, ...(source === "ai-news" && eventId ? { eventId } : {}), date } });
+  const session = useAiChatSession({ conversationKey, conversationId, context, contextReady: fallbackContextReady || (!loading && !error), analysisScope: "general", source: { type: source, ...(eventId ? { eventId } : {}), date } });
   const stateFrom = routeState.from;
   const returnTo = () => navigate(
     stateFrom || (source === "ai-daily" ? "/ai/daily" : "/ai/news"),

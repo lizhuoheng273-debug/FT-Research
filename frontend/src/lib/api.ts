@@ -84,7 +84,8 @@ async function request<T>(path: string, method: "GET" | "POST" | "PATCH" | "DELE
   let payload: any = null;
   try {
     payload = await resp.json();
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error;
     /* 非 JSON 响应 */
   }
   if (!resp.ok) {
@@ -692,7 +693,8 @@ export const api = {
   financialNewsCalendar: (signal?: AbortSignal) => request<FinancialCalendarResponse>("/finance/news/calendar", "GET", undefined, signal),
   financialNewsCalendarRefresh: (signal?: AbortSignal) => request<FinancialCalendarRefreshResponse>("/finance/news/calendar/refresh", "POST", undefined, signal),
   financialNewsFeed: (category = "all", limit = 60) => get<FinancialNewsItem[]>(`/finance/news/feed?category=${encodeURIComponent(category)}&limit=${limit}`),
-  financialNewsEvent: (eventId: string) => get<FinancialNewsItem | FinancialHotRankItem>(`/finance/news/events/${encodeURIComponent(eventId)}`),
+  financialNewsEvent: (eventId: string, signal?: AbortSignal) =>
+    request<FinancialNewsItem | FinancialHotRankItem>(`/finance/news/events/${encodeURIComponent(eventId)}`, "GET", undefined, signal),
   financialNewsStatus: () => get<FinancialNewsStatus>("/finance/news/status"),
   financialNewsFollowing: (codes: string[], page = 1, pageSize = 20, signal?: AbortSignal) =>
     request<FinancialNewsFollowingResponse>("/finance/news/following", "POST", { codes, page, pageSize }, signal),

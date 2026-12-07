@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+import threading
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
@@ -8,6 +9,8 @@ from pydantic import BaseModel, Field
 from auth import AuthService, Unauthorized
 from ai_limits import LimitExceeded, Limits
 from session_store import Principal
+
+_LOGIN_CONCURRENCY = threading.BoundedSemaphore(4)
 
 
 OWNER_COOKIE = "ft-owner-session"
@@ -69,10 +72,20 @@ def enforce_write_csrf(request: Request) -> None:
 def install_auth_routes(app):
     @app.post("/api/auth/login")
     def login(body: LoginBody, request: Request):
+        auth_svc = _auth(request)
+        client_ip = request.client.host if request.client else "unknown"
         try:
-            principal, token = _auth(request).login(body.password)
+            Limits(auth_svc.store).reserve_owner_login(client_ip)
+        except LimitExceeded as exc:
+            raise HTTPException(429, str(exc)) from exc
+        if not _LOGIN_CONCURRENCY.acquire(blocking=False):
+            raise HTTPException(429, "登录验证繁忙，请稍后再试")
+        try:
+            principal, token = auth_svc.login(body.password)
         except Unauthorized as exc:
             raise HTTPException(401, "密码错误") from exc
+        finally:
+            _LOGIN_CONCURRENCY.release()
         response = {"id": principal.id, "kind": principal.kind, "expiresAt": _auth(request).clock() + AuthService.OWNER_TTL}
         # The token is only placed in an HttpOnly cookie; it is never returned.
         from fastapi.responses import JSONResponse

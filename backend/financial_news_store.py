@@ -272,23 +272,35 @@ class FinancialNewsStore:
     @_locked
     def save_events(self, events: list[dict[str, Any]]) -> None:
         updated = self.now_fn().astimezone(UTC).isoformat()
-        for event in events:
-            event_id = str(event.get("id") or "").strip()
-            if not event_id:
-                continue
-            report_ids = [str(value) for value in event.get("reportIds") or [] if value]
-            payload = {key: value for key, value in event.items() if key not in {"reports", "reportIds"}}
-            self._conn.execute(
-                """INSERT INTO events(event_id, first_report_at, latest_at, payload_json, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(event_id) DO UPDATE SET first_report_at=excluded.first_report_at,
-                latest_at=excluded.latest_at, payload_json=excluded.payload_json, updated_at=excluded.updated_at""",
-                (event_id, _iso(event.get("firstReportAt")), _iso(event.get("latestAt") or event.get("publishedAt")), json.dumps(payload, ensure_ascii=False), updated),
-            )
-            self._conn.execute("DELETE FROM event_reports WHERE event_id = ?", (event_id,))
-            for report_id in report_ids:
-                self._conn.execute("INSERT OR IGNORE INTO event_reports(event_id, report_id) VALUES (?, ?)", (event_id, report_id))
-        self._conn.commit()
+        try:
+            for event in events:
+                event_id = str(event.get("id") or "").strip()
+                if not event_id:
+                    continue
+                report_ids = [str(value) for value in event.get("reportIds") or [] if value]
+                existing_ids: set[str] = set()
+                if report_ids:
+                    marks = ",".join("?" for _ in report_ids)
+                    existing_ids = {
+                        str(r[0])
+                        for r in self._conn.execute(f"SELECT report_id FROM reports WHERE report_id IN ({marks})", report_ids).fetchall()
+                    }
+                payload = {key: value for key, value in event.items() if key not in {"reports", "reportIds"}}
+                self._conn.execute(
+                    """INSERT INTO events(event_id, first_report_at, latest_at, payload_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(event_id) DO UPDATE SET first_report_at=excluded.first_report_at,
+                    latest_at=excluded.latest_at, payload_json=excluded.payload_json, updated_at=excluded.updated_at""",
+                    (event_id, _iso(event.get("firstReportAt")), _iso(event.get("latestAt") or event.get("publishedAt")), json.dumps(payload, ensure_ascii=False), updated),
+                )
+                self._conn.execute("DELETE FROM event_reports WHERE event_id = ?", (event_id,))
+                for report_id in report_ids:
+                    if report_id in existing_ids:
+                        self._conn.execute("INSERT OR IGNORE INTO event_reports(event_id, report_id) VALUES (?, ?)", (event_id, report_id))
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
         self._prune()
 
     @_locked
@@ -648,57 +660,95 @@ class FinancialNewsStore:
 
     @_locked
     def merge_tracked_stories(self, *, target_story_id: str, duplicate_story_id: str) -> None:
-        """Fold a duplicate cross-outlet tracked story into the surviving story."""
+        """Fold a duplicate cross-outlet tracked story into the surviving story while preserving historical milestones & heat."""
         if not target_story_id or not duplicate_story_id or target_story_id == duplicate_story_id:
             return
-        target = self._conn.execute("SELECT * FROM tracked_stories WHERE story_id = ?", (target_story_id,)).fetchone()
-        dup = self._conn.execute("SELECT * FROM tracked_stories WHERE story_id = ?", (duplicate_story_id,)).fetchone()
-        if not target or not dup:
-            return
-        target_ms = self._conn.execute(
-            "SELECT milestone_id FROM story_milestones WHERE story_id = ? ORDER BY occurred_at DESC LIMIT 1",
-            (target_story_id,),
-        ).fetchone()
-        if not target_ms:
-            return
-        target_mid = target_ms["milestone_id"]
-        dup_links = self._conn.execute(
-            "SELECT report_key, role FROM milestone_reports WHERE story_id = ?",
-            (duplicate_story_id,),
-        ).fetchall()
-        for link in dup_links:
+        try:
+            target = self._conn.execute("SELECT * FROM tracked_stories WHERE story_id = ?", (target_story_id,)).fetchone()
+            dup = self._conn.execute("SELECT * FROM tracked_stories WHERE story_id = ?", (duplicate_story_id,)).fetchone()
+            if not target or not dup:
+                return
+            target_ms = self._conn.execute(
+                "SELECT milestone_id, occurred_at FROM story_milestones WHERE story_id = ? ORDER BY occurred_at DESC LIMIT 1",
+                (target_story_id,),
+            ).fetchone()
+            if not target_ms:
+                return
+            target_mid = target_ms["milestone_id"]
+            target_ms_dt = _parse(target_ms["occurred_at"])
+            dup_milestones = self._conn.execute(
+                "SELECT milestone_id, occurred_at FROM story_milestones WHERE story_id = ? ORDER BY occurred_at DESC",
+                (duplicate_story_id,),
+            ).fetchall()
+            # Fold only the latest overlapping milestone into target_mid; migrate distinct older milestones intact
+            for idx, dms in enumerate(dup_milestones):
+                dms_id = dms["milestone_id"]
+                dms_dt = _parse(dms["occurred_at"])
+                close_in_time = bool(target_ms_dt and dms_dt and abs((target_ms_dt - dms_dt).total_seconds()) <= 36 * 3600)
+                if idx == 0 and close_in_time:
+                    dup_links = self._conn.execute(
+                        "SELECT report_key, role FROM milestone_reports WHERE milestone_id = ?",
+                        (dms_id,),
+                    ).fetchall()
+                    for link in dup_links:
+                        self._conn.execute(
+                            """INSERT INTO milestone_reports (milestone_id, story_id, report_key, role)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT(milestone_id, report_key) DO NOTHING""",
+                            (target_mid, target_story_id, link["report_key"], link["role"]),
+                        )
+                else:
+                    self._conn.execute(
+                        "UPDATE story_milestones SET story_id = ? WHERE milestone_id = ?",
+                        (target_story_id, dms_id),
+                    )
+                    self._conn.execute(
+                        "UPDATE milestone_reports SET story_id = ? WHERE milestone_id = ?",
+                        (target_story_id, dms_id),
+                    )
+            dup_signals = self._conn.execute(
+                "SELECT participant_key, source_name, source_tier, kind, observed_at FROM story_signals WHERE story_id = ?",
+                (duplicate_story_id,),
+            ).fetchall()
+            for sig in dup_signals:
+                self._conn.execute(
+                    """INSERT OR IGNORE INTO story_signals (
+                        story_id, participant_key, source_name, source_tier, kind, observed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)""",
+                    (target_story_id, sig["participant_key"], sig["source_name"], sig["source_tier"], sig["kind"], sig["observed_at"]),
+                )
+            dup_heat = self._conn.execute(
+                "SELECT hour_key, heat, participants, milestone_label FROM story_heat_hourly WHERE story_id = ?",
+                (duplicate_story_id,),
+            ).fetchall()
+            for h in dup_heat:
+                self._conn.execute(
+                    """INSERT INTO story_heat_hourly (story_id, hour_key, heat, participants, milestone_label)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(story_id, hour_key) DO UPDATE SET
+                        heat = MAX(heat, excluded.heat),
+                        participants = MAX(participants, excluded.participants),
+                        milestone_label = CASE WHEN milestone_label = '' THEN excluded.milestone_label ELSE milestone_label END""",
+                    (target_story_id, h["hour_key"], h["heat"], h["participants"], h["milestone_label"]),
+                )
             self._conn.execute(
-                """INSERT INTO milestone_reports (milestone_id, story_id, report_key, role)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(milestone_id, report_key) DO NOTHING""",
-                (target_mid, target_story_id, link["report_key"], link["role"]),
+                "UPDATE story_milestones SET report_count = (SELECT COUNT(*) FROM milestone_reports WHERE milestone_id = ?) WHERE milestone_id = ?",
+                (target_mid, target_mid),
             )
-        dup_signals = self._conn.execute(
-            "SELECT participant_key, source_name, source_tier, kind, observed_at FROM story_signals WHERE story_id = ?",
-            (duplicate_story_id,),
-        ).fetchall()
-        for sig in dup_signals:
+            now_iso = self.now_fn().astimezone(UTC).isoformat()
             self._conn.execute(
-                """INSERT OR IGNORE INTO story_signals (
-                    story_id, participant_key, source_name, source_tier, kind, observed_at
-                ) VALUES (?, ?, ?, ?, ?, ?)""",
-                (target_story_id, sig["participant_key"], sig["source_name"], sig["source_tier"], sig["kind"], sig["observed_at"]),
+                """UPDATE tracked_stories
+                SET first_report_at = MIN(COALESCE(first_report_at, ?), COALESCE(?, first_report_at)),
+                    latest_at = MAX(COALESCE(latest_at, ?), COALESCE(?, latest_at)),
+                    updated_at = ?
+                WHERE story_id = ?""",
+                (dup["first_report_at"], dup["first_report_at"], dup["latest_at"], dup["latest_at"], now_iso, target_story_id),
             )
-        self._conn.execute(
-            "UPDATE story_milestones SET report_count = (SELECT COUNT(*) FROM milestone_reports WHERE milestone_id = ?) WHERE milestone_id = ?",
-            (target_mid, target_mid),
-        )
-        now_iso = self.now_fn().astimezone(UTC).isoformat()
-        self._conn.execute(
-            """UPDATE tracked_stories
-            SET first_report_at = MIN(COALESCE(first_report_at, ?), COALESCE(?, first_report_at)),
-                latest_at = MAX(COALESCE(latest_at, ?), COALESCE(?, latest_at)),
-                updated_at = ?
-            WHERE story_id = ?""",
-            (dup["first_report_at"], dup["first_report_at"], dup["latest_at"], dup["latest_at"], now_iso, target_story_id),
-        )
-        self._conn.execute("DELETE FROM tracked_stories WHERE story_id = ?", (duplicate_story_id,))
-        self._conn.commit()
+            self._conn.execute("DELETE FROM tracked_stories WHERE story_id = ?", (duplicate_story_id,))
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
 
     @_locked
     def purge_unapproved_sources(self, allowed_sources: set[str]) -> int:

@@ -1566,24 +1566,42 @@ class FinancialDailyService:
 
         def _collect_candidates(strict_cutoff: bool) -> list[dict[str, Any]]:
             pools: dict[str, list[dict[str, Any]]] = {row["key"]: [] for row in FINANCE_BUCKETS}
-            upper_bound = cutoff_utc if strict_cutoff else now_utc
-            lower_bound = win_start_utc if strict_cutoff else (now_utc - timedelta(hours=48))
+            # 固定截稿上限：即使放宽时间窗也只向前扩展，绝不把截稿后的晚间/午间新闻混进早报
+            upper_bound = cutoff_utc
+            lower_bound = win_start_utc if strict_cutoff else (cutoff_utc - timedelta(hours=48))
             for story in stories:
                 milestones = story.get("milestones") or []
                 if not milestones:
                     continue
-                latest_ms = milestones[0]
+                # 选取截稿前最新的合格节点，避免被截稿后更新的新节点挡掉整条事件
+                eligible_ms = None
+                for ms in milestones:
+                    dt_candidate = _parse(ms.get("occurredAt"))
+                    if dt_candidate is None or dt_candidate <= upper_bound:
+                        eligible_ms = ms
+                        break
+                if eligible_ms is None:
+                    continue
+                latest_ms = eligible_ms
                 is_new_ms = latest_ms["milestoneId"] not in prior_milestone_ids
                 ms_dt = _parse(latest_ms.get("occurredAt"))
                 if ms_dt:
-                    if ms_dt < lower_bound or ms_dt > upper_bound + timedelta(minutes=15):
+                    # 严格窗口采用左开右闭 (lower_bound, upper_bound]，避免整点 08:00 / 18:00 同时落入早晚两刊
+                    if (ms_dt <= lower_bound if strict_cutoff else ms_dt < lower_bound) or ms_dt > upper_bound:
                         continue
                     age_h = (upper_bound - ms_dt).total_seconds() / 3600.0
                     if not is_new_ms and age_h > 14.0:
                         continue
+                # 仅使用截稿时刻之前（<= upper_bound）的稿件选代表稿、统计独立信源与评分，绝不混入截稿后稿件
+                ms_reports_before = [
+                    r for r in (latest_ms.get("reports") or [])
+                    if (_parse(r.get("publishedAt")) is None or _parse(r.get("publishedAt")) <= upper_bound)
+                ]
+                if not ms_reports_before:
+                    continue
                 rep = next(
-                    (r for r in (latest_ms.get("reports") or []) if r.get("reportKey") == latest_ms.get("representativeReportKey")),
-                    (latest_ms.get("reports") or [None])[0],
+                    (r for r in ms_reports_before if r.get("reportKey") == latest_ms.get("representativeReportKey")),
+                    ms_reports_before[0],
                 )
                 if not rep or not _safe_http_url(rep.get("originalUrl")):
                     continue
@@ -1591,15 +1609,19 @@ class FinancialDailyService:
                     continue
                 if not _has_market_relevance(rep):
                     continue
+                story_reports_before = [
+                    r for r in (story.get("reports") or [rep])
+                    if (_parse(r.get("publishedAt")) is None or _parse(r.get("publishedAt")) <= upper_bound)
+                ] or [rep]
                 bucket = story.get("bucket") if story.get("bucket") in _BUCKET_BY_KEY else classify_bucket(rep["title"], rep.get("summary", ""), "", rep["source"])
-                indep_count = len(independent_sources(story.get("reports") or [rep]))
+                indep_count = len(independent_sources(story_reports_before))
                 grade = _effective_grade(rep, self.registry)
                 cand = {
                     "reportKey": rep["reportKey"],
                     "storyId": story["storyId"],
                     "milestoneId": latest_ms["milestoneId"],
                     "milestoneCount": len(milestones),
-                    "reportCount": len(story.get("reports") or []),
+                    "reportCount": len(story_reports_before),
                     "bucket": bucket,
                     "title": _clean_text(rep["title"], max_len=160),
                     "summary": _clean_text(rep.get("summary") or rep["title"], max_len=320),
@@ -1612,7 +1634,7 @@ class FinancialDailyService:
                     "originalUrl": rep["originalUrl"],
                     "independentCount": indep_count,
                     "isNewMilestone": is_new_ms,
-                    "_ruleScore": self._rule_candidate_score(story, rep, upper_bound),
+                    "_ruleScore": self._rule_candidate_score({"reports": story_reports_before}, rep, upper_bound),
                 }
                 pools[bucket].append(cand)
             out: list[dict[str, Any]] = []
@@ -1902,9 +1924,10 @@ class FinancialDailyService:
         dt_obj = datetime.strptime(target_date, "%Y-%m-%d")
         date_label = f"{dt_obj.year} 年 {dt_obj.month} 月 {dt_obj.day} 日 · 星期{weekday_names[dt_obj.weekday()]}"
 
+        saved_version = PROMPT_VERSION if allow_llm else "bootstrap-rule"
         payload = {
             "editionKey": edition_key,
-            "promptVersion": PROMPT_VERSION,
+            "promptVersion": saved_version,
             "editionDate": target_date,
             "editionType": target_type,
             "editionTag": "早刊" if target_type == "morning" else "晚刊",
@@ -1920,6 +1943,10 @@ class FinancialDailyService:
             "editorialEngine": "glm" if llm_used else "rule",
             "scoringDiagnostic": getattr(self, "_last_scoring_diag", ""),
         }
+        # 若本刊已有正常成稿（>=3 条），而本次采集/打分异常导致空版（0 条），保留已有成稿不被空版覆盖
+        existing_ed = self.store.get_daily_edition(edition_key)
+        if existing_ed and int(existing_ed.get("storyCount") or 0) >= 3 and len(selected_cards) == 0:
+            return existing_ed
         snap_hash = hashlib.sha1(json.dumps(
             {"lead": lead_clean["reportKey"] if lead_clean else None, "sections": [i["reportKey"] for i in all_section_items]},
             sort_keys=True,
@@ -1930,7 +1957,7 @@ class FinancialDailyService:
             edition_type=target_type,
             payload=payload,
             snapshot_hash=snap_hash,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=saved_version,
         )
         return payload
 
@@ -2001,6 +2028,9 @@ class FinancialDailyService:
                     },
                 }
 
+        if (edition_type == "evening" and now_bj.hour < 18) or (now_bj.hour < 8):
+            return self._initializing_skeleton(edition_type=edition_type)
+
         acquired = self._lock.acquire(blocking=False)
         if not acquired:
             return self._initializing_skeleton(edition_type=edition_type)
@@ -2058,10 +2088,47 @@ class FinancialDailyService:
             "refreshOutcome": "started" if started else "already_running",
         }
 
+    def _archived_card_detail(self, report_key: str) -> dict[str, Any] | None:
+        """Fallback for archived daily editions whose underlying report row was pruned."""
+        now_utc = self.now_fn().astimezone(UTC)
+        for meta in self.store.list_daily_editions(limit=60):
+            ed = self.store.get_daily_edition(meta["editionKey"])
+            if not ed:
+                continue
+            cards = ([ed["lead"]] if ed.get("lead") else []) + [
+                it for sec in (ed.get("sections") or []) for it in (sec.get("items") or [])
+            ]
+            for card in cards:
+                if card.get("reportKey") == report_key:
+                    bucket = card.get("bucket") if card.get("bucket") in _BUCKET_BY_KEY else "macro"
+                    bucket_meta = _BUCKET_BY_KEY.get(bucket, FINANCE_BUCKETS[0])
+                    return {
+                        "reportKey": report_key,
+                        "title": card.get("title") or "",
+                        "originalTitle": card.get("originalTitle") or "",
+                        "summary": card.get("summary") or card.get("title") or "",
+                        "bodyMode": "summary",
+                        "bodyMarkdown": "",
+                        "outline": [],
+                        "marketChart": card.get("marketChart"),
+                        "publishedAt": card.get("publishedAt"),
+                        "timeLabel": card.get("timeLabel") or _format_beijing(card.get("publishedAt")),
+                        "relativeTime": _relative_time(card.get("publishedAt"), now_utc),
+                        "sourceName": card.get("sourceName") or "公开来源",
+                        "sourceTier": "官方原文" if card.get("official") else "公开报道",
+                        "originalUrl": card.get("originalUrl"),
+                        "bucket": bucket,
+                        "bucketName": bucket_meta["name"],
+                        "eventSummary": None,
+                        "followups": [],
+                        "sameNodeReports": [],
+                    }
+        return None
+
     def get_report_detail(self, report_key: str) -> dict[str, Any] | None:
         report = self.store.get_report_detail(report_key)
         if not report:
-            return None
+            return self._archived_card_detail(report_key)
         now_utc = self.now_fn().astimezone(UTC)
         bucket = report.get("bucket") if report.get("bucket") in _BUCKET_BY_KEY else classify_bucket(
             report["title"], report.get("summary", ""), str(report.get("track") or ""), report["source"]
@@ -2076,8 +2143,6 @@ class FinancialDailyService:
         same_node_reports: list[dict[str, Any]] = []
         event_summary = None
         if story:
-            if self._consolidate_story_milestones(story):
-                story = self.store.get_tracked_story(story_id) or story
             milestones = story.get("milestones") or []
             for ms in milestones:
                 ms_reps = ms.get("reports") or []
@@ -2108,20 +2173,6 @@ class FinancialDailyService:
                     "originalUrl": rep.get("originalUrl"),
                     "role": "milestone",
                 })
-            # Ensure zero untranslated English titles in followups or same-node corroborating sources
-            en_batch = [
-                {"reportKey": item["reportKey"], "title": item["title"]}
-                for item in followups + same_node_reports
-                if _is_mostly_english(item["title"])
-            ]
-            if en_batch:
-                zh_map = self._translate_english_titles(en_batch, persist=True)
-                for item in followups:
-                    if item["reportKey"] in zh_map:
-                        item["title"] = zh_map[item["reportKey"]]
-                for item in same_node_reports:
-                    if item["reportKey"] in zh_map:
-                        item["title"] = zh_map[item["reportKey"]]
             if len(milestones) >= 2:
                 event_summary = {
                     "storyId": story["storyId"],
@@ -2165,22 +2216,9 @@ class FinancialDailyService:
         story = self.store.get_tracked_story(story_id)
         if not story:
             return None
-        if self._consolidate_story_milestones(story):
-            story = self.store.get_tracked_story(story_id) or story
-        en_ms = [
-            {"reportKey": ms.get("representativeReportKey") or "", "title": ms.get("title") or ""}
-            for ms in (story.get("milestones") or [])
-            if ms.get("representativeReportKey") and _is_mostly_english(ms.get("title") or "")
-        ]
-        if en_ms:
-            if self._translate_english_titles(en_ms, persist=True):
-                story = self.store.get_tracked_story(story_id) or story
         now_utc = self.now_fn().astimezone(UTC)
-        ex_ov = story.get("overview") or {}
-        need_zh_ov = _is_mostly_english(" ".join(str(p) for p in (ex_ov.get("paragraphs") or [])))
-        overview, inputs_hash, changed = self._prepare_event_overview(story, allow_llm=need_zh_ov)
-        if changed:
-            self.store.update_tracked_overview(story_id, overview, inputs_hash)
+        # GET 只读已存数据，绝不在读接口中调用模型或回写数据库
+        overview, _inputs_hash, _changed = self._prepare_event_overview(story, allow_llm=False)
         why_hot = self.compute_heat_and_why_hot(story, now=now_utc)
         heat_series = self._build_heat_series(story)
         bucket_meta = _BUCKET_BY_KEY.get(story.get("bucket") or "macro", FINANCE_BUCKETS[0])

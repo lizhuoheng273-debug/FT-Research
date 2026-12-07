@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, BookOpen, ChevronDown, Loader2, PanelLeftClose, PanelLeftOpen, RefreshCw } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AskAiButton } from "@/components/ui/AskAiButton";
@@ -296,26 +296,48 @@ export function FinancialNews() {
     document.querySelector("main")?.scrollTo(0, 0);
   };
 
+  const latestSelectionRef = useRef({ requestedEditionKey, requestedType });
+  latestSelectionRef.current = { requestedEditionKey, requestedType };
+  const isArchivedEdition = Boolean(
+    requestedEditionKey && editions.length > 0 && editions[0]?.editionKey && requestedEditionKey !== editions[0].editionKey,
+  );
+
   const refresh = async () => {
-    if (refreshing) return;
+    if (refreshing || loading || isArchivedEdition) return;
+    const originSelection = { requestedEditionKey, requestedType };
     setRefreshing(true);
     setRefreshMessage("正在更新信源并重新编排…");
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 60000);
     try {
-      const targetType = edition?.editionType || requestedType;
-      const [updated] = await Promise.all([
+      const targetType = requestedType || (requestedEditionKey.endsWith("-morning") ? "morning" : requestedEditionKey.endsWith("-evening") ? "evening" : edition?.editionType);
+      const [updated, refreshedCal] = await Promise.all([
         api.financialDailyRefresh(targetType, controller.signal),
         api.financialNewsCalendarRefresh(controller.signal).catch(() => null),
       ]);
+      if (
+        latestSelectionRef.current.requestedEditionKey !== originSelection.requestedEditionKey ||
+        latestSelectionRef.current.requestedType !== originSelection.requestedType
+      ) {
+        return;
+      }
       setEdition(updated);
+      if (refreshedCal?.calendar && Array.isArray(refreshedCal.calendar.items)) {
+        setCalendar(refreshedCal.calendar);
+      }
       if (updated?.refreshing) {
         setRefreshMessage("后台正在编排新版金融日报，完成后自动刷新…");
       } else {
-        setRefreshMessage("本期金融日报与日程已更新");
+        setRefreshMessage(refreshedCal?.calendar ? "本期金融日报与日程已更新" : "本期金融日报已更新");
         setRevision((value) => value + 1);
       }
     } catch (reason) {
+      if (
+        latestSelectionRef.current.requestedEditionKey !== originSelection.requestedEditionKey ||
+        latestSelectionRef.current.requestedType !== originSelection.requestedType
+      ) {
+        return;
+      }
       setRefreshMessage(
         controller.signal.aborted
           ? "刷新超时，请稍后重试"
@@ -488,18 +510,20 @@ export function FinancialNews() {
                           "结合未来日程列出近期最值得跟踪的节点",
                         ]}
                       />
-                      <button
-                        type="button"
-                        aria-label={refreshing ? "正在刷新金融日报" : "刷新金融日报"}
-                        title="刷新金融日报"
-                        aria-busy={refreshing}
-                        disabled={refreshing}
-                        onClick={() => void refresh()}
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--edition-line)] px-2.5 py-1 text-xs text-[var(--edition-muted)] transition-colors hover:text-[var(--edition-accent)] disabled:opacity-50"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-                        更新
-                      </button>
+                      {!isArchivedEdition && (
+                        <button
+                          type="button"
+                          aria-label={refreshing ? "正在刷新金融日报" : "刷新金融日报"}
+                          title="刷新金融日报"
+                          aria-busy={refreshing || loading}
+                          disabled={refreshing || loading}
+                          onClick={() => void refresh()}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--edition-line)] px-2.5 py-1 text-xs text-[var(--edition-muted)] transition-colors hover:text-[var(--edition-accent)] disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                          更新
+                        </button>
+                      )}
                       {refreshMessage && (
                         <span role="status" aria-live="polite" className="text-xs text-[var(--edition-muted)]">
                           {refreshMessage}
