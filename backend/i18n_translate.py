@@ -36,6 +36,8 @@ _CACHE_LOCK = threading.Lock()
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT: dict[str, tuple[object, Future[dict[str, str]]]] = {}
 _NO_THINKING_ENDPOINTS: set[tuple[str, str]] = set()
+_REJECTED_UNTIL: dict[str, float] = {}
+_REJECT_TTL_SECONDS = 900.0
 _BG_POOL = ThreadPoolExecutor(max_workers=5, thread_name_prefix="i18n-ed")
 _FEED_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="i18n-feed")
 _LOG = logging.getLogger(__name__)
@@ -116,6 +118,17 @@ TERMS = {
     "虎嗅": "Huxiu",
     "白鲸出海": "Baijing",
     "月光博客": "Moonlight Blog",
+    "东方财富资讯": "Eastmoney News",
+    "财联社": "CLS",
+    "华尔街见闻": "Wallstreetcn",
+    "金十数据": "Jin10",
+    "第一财经": "Yicai",
+    "证券时报": "Securities Times",
+    "每日经济新闻": "National Business Daily",
+    "上海证券报": "Shanghai Securities News",
+    "中国证券报": "China Securities Journal",
+    "澎湃新闻": "The Paper",
+    "界面新闻": "Jiemian News",
     "半导体": "Semiconductors",
     "工业金属": "Industrial Metals",
     "IT服务": "IT Services",
@@ -298,6 +311,7 @@ def _write_cache(translations, domain, path) -> None:
 _CN_DATE_RE = re.compile(
     r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*[·•]\s*星期([日一二三四五六]))?"
 )
+_CN_MONTH_DAY_RE = re.compile(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 _MONTHS_EN = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _WEEKDAYS_EN = {"日": "Sun", "一": "Mon", "二": "Tue", "三": "Wed", "四": "Thu", "五": "Fri", "六": "Sat"}
 
@@ -307,10 +321,17 @@ def _deterministic_en(text: str) -> str | None:
     if direct is not None:
         return direct
     candidate = text
-    if "昨18:00–今08:00" in candidate or "昨18:00-今08:00" in candidate:
-        candidate = candidate.replace("昨18:00–今08:00", "Prev 18:00–08:00 UTC+8").replace("昨18:00-今08:00", "Prev 18:00–08:00 UTC+8")
-    if "今08:00–今18:00" in candidate or "今08:00-今18:00" in candidate:
-        candidate = candidate.replace("今08:00–今18:00", "08:00–18:00 UTC+8").replace("今08:00-今18:00", "08:00–18:00 UTC+8")
+    for old, new in (
+        ("昨18:00–今08:00", "Prev 18:00–08:00 UTC+8"),
+        ("昨18:00-今08:00", "Prev 18:00–08:00 UTC+8"),
+        ("昨18:00–08:00", "Prev 18:00–08:00 UTC+8"),
+        ("今08:00–今18:00", "08:00–18:00 UTC+8"),
+        ("今08:00-今18:00", "08:00–18:00 UTC+8"),
+        ("今08:00–18:00", "08:00–18:00 UTC+8"),
+        ("今08:00-18:00", "08:00–18:00 UTC+8"),
+    ):
+        if old in candidate:
+            candidate = candidate.replace(old, new)
 
     def _replace_date(match: re.Match[str]) -> str:
         year, month, day, weekday = match.group(1), int(match.group(2)), int(match.group(3)), match.group(4)
@@ -318,7 +339,13 @@ def _deterministic_en(text: str) -> str | None:
         base = f"{month_name} {day}, {year}"
         return f"{base} · {_WEEKDAYS_EN[weekday]}" if weekday and weekday in _WEEKDAYS_EN else base
 
+    def _replace_month_day(match: re.Match[str]) -> str:
+        month, day = int(match.group(1)), int(match.group(2))
+        month_name = _MONTHS_EN[month - 1] if 1 <= month <= 12 else str(month)
+        return f"{month_name} {day}"
+
     candidate = _CN_DATE_RE.sub(_replace_date, candidate)
+    candidate = _CN_MONTH_DAY_RE.sub(_replace_month_day, candidate)
     if candidate != text and not has_cjk(candidate):
         return candidate
     return None
@@ -444,7 +471,7 @@ def _is_usable_english(source: str, target: str) -> bool:
 
 
 def _translate_one_batch(
-    batch: list[str], domain: str, timeout: float, llm_fn, *, allow_split: bool = True
+    batch: list[str], domain: str, timeout: float, llm_fn, *, split_depth: int = 3
 ) -> dict[str, str]:
     out: dict[str, str] = {}
     try:
@@ -463,16 +490,26 @@ def _translate_one_batch(
                 type(parsed).__name__ + (f"[{len(parsed)}]" if isinstance(parsed, list) else ""),
                 len(batch),
             )
-            if allow_split and llm_fn is None and len(batch) > 1:
+            if split_depth > 0 and llm_fn is None and len(batch) > 1:
                 mid = len(batch) // 2
-                out.update(_translate_one_batch(batch[:mid], domain, timeout, None, allow_split=False))
-                out.update(_translate_one_batch(batch[mid:], domain, timeout, None, allow_split=False))
+                out.update(_translate_one_batch(batch[:mid], domain, timeout, None, split_depth=split_depth - 1))
+                out.update(_translate_one_batch(batch[mid:], domain, timeout, None, split_depth=split_depth - 1))
             return out
         for source, target in zip(batch, parsed):
             if _is_usable_english(source, target):
                 out[source] = target
     except Exception as exc:  # Model and injected translators share the same fail-open contract.
-        _LOG.warning("Translation batch unavailable (%s): %s", type(exc).__name__, str(exc)[:200])
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        _LOG.warning("Translation batch unavailable (%s, status=%s): %s", type(exc).__name__, status, str(exc)[:200])
+        is_content_or_parse_err = isinstance(exc, (json.JSONDecodeError, ValueError)) or status == 400
+        if llm_fn is None and is_content_or_parse_err:
+            if len(batch) > 1 and split_depth > 0:
+                mid = len(batch) // 2
+                out.update(_translate_one_batch(batch[:mid], domain, timeout, None, split_depth=split_depth - 1))
+                out.update(_translate_one_batch(batch[mid:], domain, timeout, None, split_depth=split_depth - 1))
+            elif len(batch) == 1 and status == 400:
+                with _INFLIGHT_LOCK:
+                    _REJECTED_UNTIL[_cache_key(domain, batch[0])] = time.monotonic() + _REJECT_TTL_SECONDS
     return out
 
 
@@ -502,9 +539,12 @@ def _translate_chunks(
     # shared deadline so cold-cache feeds never stall past frontend timeouts.
     futures_to_wait: list[Future[dict[str, str]]] = []
     missing_for_new_batches: list[str] = []
+    now_mono = time.monotonic()
     with _INFLIGHT_LOCK:
         for item in ordered:
             key = _cache_key(domain, item)
+            if _REJECTED_UNTIL.get(key, 0.0) > now_mono:
+                continue
             existing = _INFLIGHT.get(key)
             if existing is not None:
                 _, existing_fut = existing

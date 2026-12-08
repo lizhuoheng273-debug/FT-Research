@@ -573,3 +573,26 @@ def test_usable_english_allows_short_parenthetical_proper_name_but_rejects_untra
     assert i18n.translate_texts_to_en([src], cache_path=cache, llm_fn=lambda batch: [translated]) == [translated]
     assert i18n.translate_texts_to_en(["未翻译测试"], cache_path=cache, llm_fn=lambda batch: ["未翻译测试内容"]) == ["未翻译测试"]
 
+
+def test_batch_isolation_recovers_siblings_when_one_item_triggers_http_400(monkeypatch, tmp_path):
+    monkeypatch.setattr(i18n, "_REJECTED_UNTIL", {})
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(i18n.sys, "modules", {k: v for k, v in i18n.sys.modules.items() if k != "pytest"})
+
+    def fake_glm(batch, domain, timeout):
+        if "敏感词条目" in batch:
+            resp = SimpleNamespace(status_code=400)
+            raise requests.HTTPError("400 content filter", response=resp)
+        return json.dumps([f"Translated {idx}" for idx in range(len(batch))])
+
+    monkeypatch.setattr(i18n, "_glm_batch", fake_glm)
+    items = ["正常新闻一", "敏感词条目", "正常新闻二", "正常新闻三"]
+    result = i18n.translate_texts_to_en(items, domain="test-iso", cache_path=tmp_path / "iso.sqlite")
+    assert result[0].startswith("Translated ")
+    assert result[1] == "敏感词条目"
+    assert result[2].startswith("Translated ")
+    assert result[3].startswith("Translated ")
+    assert i18n._deterministic_en("12月08日 11:39") == "Dec 8 11:39"
+    assert i18n._deterministic_en("今08:00–18:00") == "08:00–18:00 UTC+8"
+
+
