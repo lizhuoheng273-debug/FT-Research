@@ -596,3 +596,17 @@ def test_batch_isolation_recovers_siblings_when_one_item_triggers_http_400(monke
     assert i18n._deterministic_en("今08:00–18:00") == "08:00–18:00 UTC+8"
 
 
+def test_sync_route_sets_translation_pending_header_across_threadpool(monkeypatch):
+    def fake_translate(payload, **kwargs):
+        i18n._mark_pending()
+        return payload
+
+    monkeypatch.setattr(api.i18n_translate, "translate_payload", fake_translate)
+    monkeypatch.setattr(api.aihot_client, "hot_topics", lambda: {"items": [{"title": "测试"}], "stale": False})
+    client = TestClient(api.app)
+    resp = client.get("/api/ai/news/hot-topics", headers={"X-FT-Lang": "en"})
+    assert resp.status_code == 200
+    assert resp.headers.get("X-FT-Translation-Pending") == "1"
+
+
+

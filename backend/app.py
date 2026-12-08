@@ -210,9 +210,9 @@ app.add_middleware(
 
 @app.middleware("http")
 async def _cache_and_i18n_headers(request: Request, call_next):
-    i18n_translate.reset_pending_flag()
+    pending_box = i18n_translate.reset_pending_flag()
     response = await call_next(request)
-    if i18n_translate.is_translation_pending():
+    if i18n_translate.is_translation_pending(pending_box):
         response.headers["X-FT-Translation-Pending"] = "1"
     path = request.url.path
     if response.status_code == 200:

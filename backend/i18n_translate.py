@@ -41,18 +41,27 @@ _MD_INFLIGHT: set[str] = set()
 _NO_THINKING_ENDPOINTS: set[tuple[str, str]] = set()
 _REJECTED_UNTIL: dict[str, float] = {}
 _REJECT_TTL_SECONDS = 900.0
-_TRANSLATION_PENDING: contextvars.ContextVar[bool] = contextvars.ContextVar("_TRANSLATION_PENDING", default=False)
+_TRANSLATION_PENDING: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("_TRANSLATION_PENDING", default=None)
 _BG_POOL = ThreadPoolExecutor(max_workers=5, thread_name_prefix="i18n-ed")
 _FEED_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="i18n-feed")
 _MD_FINISH_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="i18n-md-fin")
 
 
-def reset_pending_flag() -> None:
-    _TRANSLATION_PENDING.set(False)
+def reset_pending_flag() -> list[bool]:
+    box = [False]
+    _TRANSLATION_PENDING.set(box)
+    return box
 
 
-def is_translation_pending() -> bool:
-    return bool(_TRANSLATION_PENDING.get())
+def _mark_pending() -> None:
+    box = _TRANSLATION_PENDING.get()
+    if box is not None:
+        box[0] = True
+
+
+def is_translation_pending(box: list[bool] | None = None) -> bool:
+    target = box if box is not None else _TRANSLATION_PENDING.get()
+    return bool(target and target[0])
 _LOG = logging.getLogger(__name__)
 
 TERMS = {
@@ -612,7 +621,7 @@ def _translate_chunks_with_pending(
         done, not_done_set = wait_futures(futures_to_wait, timeout=min(remaining, timeout))
         not_done = list(not_done_set)
     if not_done and mark_pending:
-        _TRANSLATION_PENDING.set(True)
+        _mark_pending()
     translated = {}
     for fut in done:
         try:
