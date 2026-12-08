@@ -378,10 +378,10 @@ def test_background_inflight_clears_all_batches_and_markdown_never_caches_reject
     items = [f"测试条目编号{idx}" for idx in range(33)]
     assert i18n.translate_texts_to_en(items, domain="fail-batches", cache_path=cache) == items
     assert len(i18n._INFLIGHT) == 0
-    assert len(calls) == 5
+    assert len(calls) == 7
     # Subsequent call retries because failed batches were properly cleared from _INFLIGHT
     assert i18n.translate_texts_to_en([items[0]], domain="fail-batches", cache_path=cache) == [items[0]]
-    assert len(calls) == 6
+    assert len(calls) == 8
     # Markdown injection rejected on first AND second call (never persisted into cache!)
     article = "请查看正文说明。"
     assert i18n.translate_markdown_to_en(article, domain="md-guard", cache_path=cache) == article

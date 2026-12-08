@@ -27,11 +27,12 @@ BatchTranslator = Callable[[list[str]], list[str] | str]
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 _MAX_ITEMS = 16
 _MAX_CHARS = 2800
-_GLM_MAX_ITEMS = 8
-_GLM_MAX_CHARS = 900
+_GLM_MAX_ITEMS = 5
+_GLM_MAX_CHARS = 450
 _DEFAULT_WAIT_BUDGET = 10.0
 _FEED_WAIT_BUDGET = 8.0
 _FEED_DOMAINS = {"ai-rss", "ai-news"}
+_PRIORITY_KEYS = {"title", "name", "sectionname", "sourcename", "source", "category", "editiontag", "datelabel", "timelabel", "publishtimelabel"}
 _CACHE_LOCK = threading.Lock()
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT: dict[str, tuple[object, Future[dict[str, str]]]] = {}
@@ -39,7 +40,7 @@ _NO_THINKING_ENDPOINTS: set[tuple[str, str]] = set()
 _REJECTED_UNTIL: dict[str, float] = {}
 _REJECT_TTL_SECONDS = 900.0
 _BG_POOL = ThreadPoolExecutor(max_workers=5, thread_name_prefix="i18n-ed")
-_FEED_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="i18n-feed")
+_FEED_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="i18n-feed")
 _LOG = logging.getLogger(__name__)
 
 TERMS = {
@@ -499,6 +500,15 @@ def _translate_one_batch(
             if _is_usable_english(source, target):
                 out[source] = target
     except Exception as exc:  # Model and injected translators share the same fail-open contract.
+        if llm_fn is None and len(batch) == 1 and isinstance(exc, json.JSONDecodeError):
+            # Single-item batches occasionally return plain English text without JSON brackets.
+            try:
+                candidate = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", str(raw or "").strip()).strip().strip('"')
+                if candidate and not candidate.startswith(("{", "[")) and _is_usable_english(batch[0], candidate):
+                    out[batch[0]] = candidate
+                    return out
+            except Exception:  # noqa: BLE001
+                pass
         status = getattr(getattr(exc, "response", None), "status_code", None)
         _LOG.warning("Translation batch unavailable (%s, status=%s): %s", type(exc).__name__, status, str(exc)[:200])
         is_content_or_parse_err = isinstance(exc, (json.JSONDecodeError, ValueError)) or status == 400
@@ -565,7 +575,7 @@ def _translate_chunks(
                 should_persist: bool = persist_chunks,
             ) -> dict[str, str]:
                 try:
-                    res = _translate_one_batch(b, domain, max(timeout, 35.0), None)
+                    res = _translate_one_batch(b, domain, max(timeout, 60.0), None)
                     if res and should_persist:
                         _write_cache(res, domain, cache_path)
                     return res
@@ -733,7 +743,8 @@ def translate_payload(
 
     skips = _SKIP_KEYS | {normalized(key) for key in (skip_keys or ())}
     markdown = {normalized(key) for key in (markdown_keys or ())}
-    plain: dict[str, str] = {}
+    priority_plain: dict[str, str] = {}
+    other_plain: dict[str, str] = {}
     articles: dict[str, str] = {}
 
     def collect(value, key=""):
@@ -746,7 +757,12 @@ def translate_payload(
             for item in value:
                 collect(item, key)
         elif isinstance(value, str) and has_cjk(value):
-            (articles if key in markdown else plain)[value] = value
+            if key in markdown:
+                articles[value] = value
+            elif key in _PRIORITY_KEYS:
+                priority_plain[value] = value
+            else:
+                other_plain[value] = value
 
     def transform(value, key=""):
         if key in skips:
@@ -762,6 +778,7 @@ def translate_payload(
         return deepcopy(value)
 
     collect(payload)
+    plain: dict[str, str] = {**priority_plain, **other_plain}
     budget = _FEED_WAIT_BUDGET if domain in _FEED_DOMAINS else _DEFAULT_WAIT_BUDGET
     shared_deadline = time.monotonic() + min(budget, timeout) if llm_fn is None else None
     plain.update(zip(plain, translate_texts_to_en(list(plain), domain=domain, timeout=timeout,
