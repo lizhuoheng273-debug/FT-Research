@@ -17,6 +17,7 @@ import socket
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from urllib.parse import urlparse
 
 import requests
@@ -83,13 +84,46 @@ SYSTEM_PROMPT = """你是 FT-Research 里的客观投研助理。当前北京时
 当前页面上下文（仅在与用户问题直接相关时引用，无关请忽略）：
 {context}"""
 
+SYSTEM_PROMPT_EN = """You are FT-Research's objective financial research assistant. Today's date in Beijing is {today_date}. Use tools to ground your answers in current, authoritative data. Always pass six-digit codes to mainland China equity tools.
+
+- Live web and financial news, preferred for macro, central banks, and overseas forecasts: search_web for current Federal Reserve and Wall Street forecasts, CME rate probabilities, macro releases, and breaking events. Use search_financial_news for coverage and articles from the research platform's financial sources over the past 30 days.
+- Quotes and valuation: query_quote for quotes, query_valuation for forward P/E and PEG, query_valuation_percentile for historical valuation percentiles, query_kline for equity candlesticks, and query_market_chart for consistent price and volume summaries across equities, indices, and sectors.
+- Fundamentals: query_financials for revenue, net profit, ROE and gross margin, plus query_company_info, query_reports for research reports, and query_news.
+- Flows and positioning: query_fund_flow for major investor net flows, query_margin, query_holders for shareholder counts, query_block_trade, query_dragon_tiger, and query_dividend.
+- Event risk: query_announcements, query_lockup for lockup expirations, and query_investor_qa for investor Q&A.
+- Sectors: query_concepts for sector membership and popular themes, query_industry_comparison for relative strength, and query_industry_reports.
+- Markets: query_market (scope=indices/global/emotion/turnover/overview) and query_news_radar for thematic news.
+- Overseas: query_global_stock (e.g., AAPL, 00700, or 005930.KS) and query_hk_cashflow for Hong Kong-listed equities only.
+
+Tool rules
+1. Identify the missing evidence first, then select the one to four most relevant tools.
+2. For current macro data, central bank rate paths, forecasts from major Wall Street firms or CME, or breaking overseas news, always use search_web first. Include the year and month in the search, supplement it with search_financial_news when needed, and use current sources.
+3. Use query_valuation_percentile for valuation comparisons, query_fund_flow for capital flows, and query_announcements plus query_lockup for event risk.
+
+{research_guidance}
+
+Answer in concise, professional financial English throughout, including headings, labels, and any paraphrases of Chinese sources. Stay neutral. Give no stock picks, price predictions, investment advice, or trading timing.
+- Lead with the answer and key numbers. For multiple forecasts or figures, use a compact Markdown table with institution, expected magnitude and timing, and evidence or peak where applicable. Use two or three brief points to explain meaningful disagreements.
+- Avoid generic explanations, risks, and watch lists unless asked. Ignore page context unrelated to the question.
+- If current figures cannot be verified, state the specific data gap in one plain sentence.
+
+Current page context, for use only if relevant to the question:
+{context}"""
+
 
 def build_system_prompt(
     context: str = "",
     analysis_scope: research_framework.AnalysisScope = "general",
     user_messages: list[dict] | None = None,
+    lang: Literal["zh", "en"] = "zh",
 ) -> str:
     today_date = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    if lang == "en":
+        return SYSTEM_PROMPT_EN.format(
+            today_date=today_date,
+            context=context or "(None)",
+            research_guidance=research_framework.build_guidance(analysis_scope, user_messages, lang="en"),
+        )
     return SYSTEM_PROMPT.format(
         today_date=today_date,
         context=context or "（无）",
@@ -196,14 +230,14 @@ def _call_llm(
     raise RuntimeError("模型接口调用失败")
 
 
-def run_chat(cfg: dict, user_messages: list, context: str = "", analysis_scope: research_framework.AnalysisScope = "general", allowed_tool_names: set[str] | None = None) -> dict:
+def run_chat(cfg: dict, user_messages: list, context: str = "", analysis_scope: research_framework.AnalysisScope = "general", allowed_tool_names: set[str] | None = None, lang: Literal["zh", "en"] = "zh") -> dict:
     """跑一轮完整对话（含 function calling 循环）。
 
     cfg: {baseURL, apiKey, model}
     user_messages: [{role, content}, ...]
     返回: {content, trace:[{tool,args}], rounds}
     """
-    messages = [{"role": "system", "content": build_system_prompt(context, analysis_scope, user_messages)}]
+    messages = [{"role": "system", "content": build_system_prompt(context, analysis_scope, user_messages, lang)}]
     messages.extend(user_messages)
     trace: list[dict] = []
 
@@ -240,9 +274,10 @@ def run_chat_context_only(
     user_messages: list,
     context: str = "",
     analysis_scope: research_framework.AnalysisScope = "general",
+    lang: Literal["zh", "en"] = "zh",
 ) -> dict:
     """Answer from supplied context without exposing data tools to the model."""
-    messages = [{"role": "system", "content": build_system_prompt(context, analysis_scope, user_messages)}]
+    messages = [{"role": "system", "content": build_system_prompt(context, analysis_scope, user_messages, lang)}]
     messages.extend(user_messages)
     data = _call_llm(cfg, messages, use_tools=False, timeout_seconds=45)
     return {"content": data["choices"][0]["message"].get("content") or "", "trace": [], "rounds": 1}
@@ -378,16 +413,18 @@ def run_chat_stream(
     analysis_scope: research_framework.AnalysisScope = "general",
     allowed_tool_names: set[str] | None = None,
     on_llm_call=None,
+    lang: Literal["zh", "en"] = "zh",
 ):
     """API 接入流式：function-calling 循环，边流答案边推工具调用事件。"""
-    messages = [{"role": "system", "content": build_system_prompt(context, analysis_scope, user_messages)}]
+    messages = [{"role": "system", "content": build_system_prompt(context, analysis_scope, user_messages, lang)}]
     messages.extend(user_messages)
     trace: list[dict] = []
+    english = lang == "en"
 
     for rnd in range(1, MAX_ROUNDS + 1):
         if on_llm_call is not None:
             on_llm_call()
-        yield {"type": "progress", "payload": {"phase": "model", "status": "running", "message": "模型分析中…"}}
+        yield {"type": "progress", "payload": {"phase": "model", "status": "running", "message": "Analyzing…" if english else "模型分析中…"}}
         resp = _call_llm_stream(cfg, messages, use_tools=True)
         content_parts: list[str] = []
         tool_acc: dict[int, dict] = {}
@@ -399,7 +436,10 @@ def run_chat_stream(
                 if phase != "output":
                     yield {"type": "progress", "payload": {
                         "phase": phase, "status": "running",
-                        "message": "模型正在推理…" if phase == "reasoning" else "模型正在准备数据查询…",
+                        "message": (
+                            {"reasoning": "Evaluating the evidence…", "planning": "Preparing data queries…"} if english
+                            else {"reasoning": "模型正在推理…", "planning": "模型正在准备数据查询…"}
+                        )[phase],
                     }}
             if delta.get("content"):
                 content_parts.append(delta["content"])
@@ -423,7 +463,7 @@ def run_chat_stream(
                     acc["arguments"] += fn["arguments"]
 
         if not tool_acc:  # 本轮是纯答案（已流完）→ 结束
-            yield {"type": "progress", "payload": {"phase": "model", "status": "completed", "message": "模型分析完成"}}
+            yield {"type": "progress", "payload": {"phase": "model", "status": "completed", "message": "Analysis complete" if english else "模型分析完成"}}
             yield {"type": "done", "trace": trace, "rounds": rnd}
             return
 
@@ -446,7 +486,7 @@ def run_chat_stream(
             calls.append((i, a["name"], args, time.monotonic()))
             yield {"type": "progress", "payload": {
                 "phase": "tool", "status": "running", "tool": a["name"], "callId": f"{rnd}:{i}",
-                "elapsedMs": 0, "message": f"正在调用：{a['name']}…",
+                "elapsedMs": 0, "message": f"Calling {a['name']}…" if english else f"正在调用：{a['name']}…",
             }}
 
         max_workers = min(4, len(calls))
@@ -476,6 +516,12 @@ def run_chat_stream(
                     else:
                         status = "completed"
                     message = f"{name} 超时，继续分析" if status == "timeout" else f"{name} 不可用，继续分析" if status == "unavailable" else f"{name} 调用完成"
+                    if english:
+                        message = {
+                            "timeout": f"{name} timed out. Continuing the analysis.",
+                            "unavailable": f"{name} is unavailable. Continuing the analysis.",
+                            "completed": f"{name} completed",
+                        }[status]
                     yield {"type": "progress", "payload": {
                         "phase": "tool", "status": status, "tool": name, "callId": f"{rnd}:{i}",
                         "elapsedMs": elapsed, "message": message,
@@ -492,7 +538,7 @@ def run_chat_stream(
     # Keep the final no-tool synthesis streaming too.
     if on_llm_call is not None:
         on_llm_call()
-    yield {"type": "progress", "payload": {"phase": "model", "status": "running", "message": "数据已整理，正在生成最终回答…"}}
+    yield {"type": "progress", "payload": {"phase": "model", "status": "running", "message": "Preparing the final answer…" if english else "数据已整理，正在生成最终回答…"}}
     resp = _call_llm_stream(cfg, messages, use_tools=False)
     try:
         for delta in _stream_round(resp):

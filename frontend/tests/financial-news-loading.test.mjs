@@ -60,6 +60,7 @@ function mount(api, initialSearch = "") {
       }
       if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
       if (name === "@/lib/api") return { api };
+      if (name === "@/lib/i18n") return { useI18n: () => ({ lang: "zh", isEn: false, setLang: () => {}, toggleLang: () => {}, t: (zh) => zh }) };
       if (name === "react-router-dom") {
         return {
           Link: (props) => ({ type: "Link", props }),

@@ -7,14 +7,19 @@ import { GlassCard } from "@/components/ui/GlassCard";
 import { useAiChatSession } from "@/hooks/useAiChatSession";
 import { apiUrl, authHeaders } from "@/lib/api";
 import { buildAiNewsStoryContext, type AiNewsStorySnapshot, type Story as AiNewsStory } from "@/lib/aiNewsStory";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 type HotTopic = { rank?: number; title?: string; source?: string };
 type WorkspaceRouteState = { from?: string; returnState?: unknown; storySnapshot?: unknown };
 
-const sourceLabel: Record<"ai-news" | "ai-daily", string> = {
+const sourceLabelZh: Record<"ai-news" | "ai-daily", string> = {
   "ai-news": "AI 热点资讯",
   "ai-daily": "AI 日报",
+};
+const sourceLabelEn: Record<"ai-news" | "ai-daily", string> = {
+  "ai-news": "AI Trending News",
+  "ai-daily": "AI Daily",
 };
 
 function parseSource(value: string | null): "ai-news" | "ai-daily" {
@@ -39,6 +44,8 @@ export function AiConversationWorkspace() {
   const [params] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const { lang, isEn, t } = useI18n();
+  const sourceLabel = isEn ? sourceLabelEn : sourceLabelZh;
   const source = parseSource(params.get("source"));
   const conversationId = params.get("conversationId") || undefined;
   const date = params.get("date") || "";
@@ -47,7 +54,7 @@ export function AiConversationWorkspace() {
   const storySnapshot = readStorySnapshot(routeState.storySnapshot);
   const initialStoryContext = eventId && storySnapshot ? buildAiNewsStoryContext({}, storySnapshot) : undefined;
   const requestVersion = useRef(0);
-  const [context, setContext] = useState(initialStoryContext?.text || "正在读取 AI 板块上下文…");
+  const [context, setContext] = useState(initialStoryContext?.text || t("正在读取 AI 板块上下文…", "Loading AI workspace context…"));
   const [workspaceTitle, setWorkspaceTitle] = useState(initialStoryContext?.title || sourceLabel[source]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -107,14 +114,14 @@ export function AiConversationWorkspace() {
       }
     }).catch((reason) => {
       if (!cancelled && version === requestVersion.current) {
-        if (!eventId || !storySnapshot) setContext(`来源：${sourceLabel[source]}\n上下文暂不可用。`);
-        setError(reason instanceof Error ? reason.message : "上下文暂不可用");
+        if (!eventId || !storySnapshot) setContext(t(`来源：${sourceLabel[source]}\n上下文暂不可用。`, `Source: ${sourceLabel[source]}\nContext unavailable.`));
+        setError(reason instanceof Error ? reason.message : t("上下文暂不可用", "Context unavailable"));
       }
     }).finally(() => { if (!cancelled && version === requestVersion.current) setLoading(false); });
     return () => { cancelled = true; };
   };
 
-  useEffect(() => load(), [source, date, eventId]);
+  useEffect(() => load(), [source, date, eventId, lang]);
 
   const conversationKey = source === "ai-news"
     ? `ai:ai-news:${eventId || "latest"}`
@@ -140,11 +147,15 @@ export function AiConversationWorkspace() {
     navigate(`/ai/conversations?${next}`, Object.keys(nextState).length ? { state: nextState } : undefined);
   };
   const suggestions = source === "ai-news"
-    ? ["今天最重要的三件事是什么", "这些热点有哪些共同趋势", "哪些信息还需要进一步核实"]
-    : ["总结本期 AI 日报", "本期最值得关注的主题是什么", "列出需要继续验证的问题"];
+    ? (isEn
+      ? ["What are the top 3 AI stories today?", "What shared trends connect these topics?", "Which claims still need independent verification?"]
+      : ["今天最重要的三件事是什么", "这些热点有哪些共同趋势", "哪些信息还需要进一步核实"])
+    : (isEn
+      ? ["Summarize this AI Daily edition", "What are the most important themes in this issue?", "List key open questions worth verifying"]
+      : ["总结本期 AI 日报", "本期最值得关注的主题是什么", "列出需要继续验证的问题"]);
 
   return <div className="flex h-[calc(100dvh-1.5rem)] flex-col overflow-hidden">
-    <GlassCard glow className="mb-3 shrink-0 p-4"><div className="grid grid-cols-[auto_1fr_auto] items-center gap-3"><button type="button" onClick={returnTo} className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /><span className="hidden sm:inline">返回</span></button><div className="min-w-0 text-center"><p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-primary">AI CONVERSATION WORKSPACE</p><h1 className="truncate text-lg font-bold sm:text-xl">{workspaceTitle}</h1><p className="text-xs text-muted-foreground">来源 {source}{loading ? " · 读取上下文…" : error ? " · 数据缺失" : ""}</p></div><div className="flex items-center justify-end gap-2"><span className={cn("hidden text-[10px] sm:block", error ? "text-warning" : "text-success")}>{error ? "上下文异常" : "AI 对话"}</span>{session.messages.length > 0 && <button type="button" onClick={startNew} aria-label="清空对话" title="清空对话" className="rounded-lg border border-border/70 p-2 text-muted-foreground hover:text-destructive"><Trash2 className="h-4 w-4" /></button>}<button type="button" onClick={load} disabled={loading} aria-label="刷新上下文" title="刷新上下文" className="rounded-lg border border-border/70 p-2 text-muted-foreground hover:text-primary disabled:opacity-50"><RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} /></button></div></div></GlassCard>
-    <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[15rem_minmax(0,1fr)]"><ConversationRail activeId={session.conversationId || conversationId} onNew={startNew} /><GlassCard className="flex min-h-0 min-w-0 flex-col overflow-hidden p-0"><div className="flex items-center gap-2 border-b border-border/60 px-4 py-3 text-xs text-muted-foreground"><Bot className="h-4 w-4 text-primary" /><span>AI 流式对话</span><span className="ml-auto rounded-full bg-primary/10 px-2 py-0.5 text-primary">AI 对话记录</span></div><AiConversation session={session} mode="workspace" placeholder="针对 AI 热点或日报提出一个具体问题…" suggestions={suggestions} /></GlassCard></div>
+    <GlassCard glow className="mb-3 shrink-0 p-4"><div className="grid grid-cols-[auto_1fr_auto] items-center gap-3"><button type="button" onClick={returnTo} className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /><span className="hidden sm:inline">{t("返回", "Back")}</span></button><div className="min-w-0 text-center"><p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-primary">AI CONVERSATION WORKSPACE</p><h1 className="truncate text-lg font-bold sm:text-xl">{workspaceTitle}</h1><p className="text-xs text-muted-foreground">{t("来源", "Source")} {source}{loading ? t(" · 读取上下文…", " · Loading context…") : error ? t(" · 数据缺失", " · Missing data") : ""}</p></div><div className="flex items-center justify-end gap-2"><span className={cn("hidden text-[10px] sm:block", error ? "text-warning" : "text-success")}>{error ? t("上下文异常", "Context error") : t("AI 对话", "AI Chat")}</span>{session.messages.length > 0 && <button type="button" onClick={startNew} aria-label={t("清空对话", "Clear chat")} title={t("清空对话", "Clear chat")} className="rounded-lg border border-border/70 p-2 text-muted-foreground hover:text-destructive"><Trash2 className="h-4 w-4" /></button>}<button type="button" onClick={load} disabled={loading} aria-label={t("刷新上下文", "Refresh context")} title={t("刷新上下文", "Refresh context")} className="rounded-lg border border-border/70 p-2 text-muted-foreground hover:text-primary disabled:opacity-50"><RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} /></button></div></div></GlassCard>
+    <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[15rem_minmax(0,1fr)]"><ConversationRail activeId={session.conversationId || conversationId} onNew={startNew} /><GlassCard className="flex min-h-0 min-w-0 flex-col overflow-hidden p-0"><div className="flex items-center gap-2 border-b border-border/60 px-4 py-3 text-xs text-muted-foreground"><Bot className="h-4 w-4 text-primary" /><span>{t("AI 流式对话", "Streaming AI Chat")}</span><span className="ml-auto rounded-full bg-primary/10 px-2 py-0.5 text-primary">{t("AI 对话记录", "Saved History")}</span></div><AiConversation session={session} mode="workspace" placeholder={t("针对 AI 热点或日报提出一个具体问题…", "Ask a specific question about AI news or reports…")} suggestions={suggestions} /></GlassCard></div>
   </div>;
 }

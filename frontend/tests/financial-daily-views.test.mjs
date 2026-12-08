@@ -41,6 +41,8 @@ function mountPage(fileRel, exportName, api, routeParams) {
         }
         if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
         if (name === "@/lib/api") return { api };
+        if (name === "@/lib/i18n") return { useI18n: () => ({ lang: "zh", isEn: false, setLang: () => {}, toggleLang: () => {}, t: (zh) => zh }) };
+        if (name === "@/lib/lang") return { getCurrentLang: () => "zh", tr: (zh) => zh };
         if (name === "react-markdown") return { default: (props) => ({ type: "ReactMarkdown", props }) };
         if (name === "remark-gfm") return { default: () => {} };
         if (name === "react-router-dom") {

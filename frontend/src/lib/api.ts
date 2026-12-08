@@ -1,4 +1,5 @@
 import { authHeaders as sessionAuthHeaders } from "@/lib/authClient";
+import { tr } from "./lang.ts";
 
 // Vibe-Research 后端 API 客户端。/api → vite 代理到本地 FastAPI（默认 8900）。
 // 后端未启动或数据源异常时抛 ApiError，页面据此优雅降级。
@@ -54,7 +55,7 @@ export interface MyReport {
 // 下载/预览研报：带鉴权头 fetch → blob → 触发浏览器下载（<a download> 无法带 Authorization，故走 blob）。
 export async function downloadReport(id: string, name: string): Promise<void> {
   const resp = await fetch(apiUrl(`/myreports/file/${id}`), { headers: authHeaders() });
-  if (!resp.ok) throw new ApiError(`下载失败 HTTP ${resp.status}`, resp.status);
+  if (!resp.ok) throw new ApiError(tr(`下载失败 HTTP ${resp.status}`, `Download failed (HTTP ${resp.status})`), resp.status);
   const blob = await resp.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -79,7 +80,7 @@ async function request<T>(path: string, method: "GET" | "POST" | "PATCH" | "DELE
     resp = await fetch(apiUrl(path), opts);
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error;
-    throw new ApiError("连接不到后端，请先启动 backend（uvicorn app:app --port 8900）", 0);
+    throw new ApiError(tr("连接不到后端，请先启动 backend（uvicorn app:app --port 8900）", "Unable to reach the backend service. Please make sure the server is running."), 0);
   }
   let payload: any = null;
   try {
@@ -90,7 +91,7 @@ async function request<T>(path: string, method: "GET" | "POST" | "PATCH" | "DELE
   }
   if (!resp.ok) {
     if (resp.status === 401) {
-      throw new ApiError("后端开启了访问鉴权（VR_API_KEY）：请在「接入 AI」页底部填写后端访问密钥", 401);
+      throw new ApiError(tr("后端开启了访问鉴权（VR_API_KEY）：请在「接入 AI」页底部填写后端访问密钥", "Backend authentication is enabled (VR_API_KEY). Please enter the access key in Settings."), 401);
     }
     const retryAfterSeconds = Number(resp.headers.get("Retry-After"));
     throw new ApiError(payload?.detail || `HTTP ${resp.status}`, resp.status,

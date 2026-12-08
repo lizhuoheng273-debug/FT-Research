@@ -1,4 +1,5 @@
 import { apiUrl, authHeaders } from "@/lib/api";
+import { getCurrentLang, langHeaders, tr, type Lang } from "./lang.ts";
 
 export interface StoryLinks {
   aihot?: string;
@@ -47,13 +48,14 @@ export interface Story {
   [key: string]: unknown;
 }
 
-type StoryFetcher = (storyId: string, signal?: AbortSignal) => Promise<unknown>;
+type StoryFetcher = (storyId: string, signal?: AbortSignal, lang?: Lang) => Promise<unknown>;
 
 export interface LoadAiNewsStoryOptions {
   signal?: AbortSignal;
   fetcher?: StoryFetcher;
   retries?: number;
   retryDelayMs?: number;
+  lang?: Lang;
 }
 
 export interface PrefetchAiNewsStoryOptions extends LoadAiNewsStoryOptions {
@@ -248,10 +250,11 @@ const withAbort = <T>(promise: Promise<T>, signal?: AbortSignal) => {
   });
 };
 
-const defaultFetcher: StoryFetcher = async (storyId, signal) => {
+const defaultFetcher: StoryFetcher = async (storyId, signal, pinnedLang) => {
+  const lang = pinnedLang ?? getCurrentLang();
   const response = await fetch(apiUrl(`/ai/news/stories/${encodeURIComponent(storyId)}`), {
     signal,
-    headers: authHeaders(),
+    headers: { ...authHeaders(), ...(typeof langHeaders === "function" ? langHeaders(lang) : { "X-FT-Lang": lang }) },
     credentials: "include",
   });
   if (!response.ok) {
@@ -275,7 +278,7 @@ const storyFromPayload = async (payload: unknown): Promise<Story> => {
   }
   if (isRecord(body) && isRecord(body.story)) return body.story as Story;
   if (isRecord(body)) return body as Story;
-  throw new Error("AI HOT 详情返回格式无效");
+  throw new Error(tr("AI HOT 详情返回格式无效", "Invalid AI HOT story payload"));
 };
 
 export function storyPublicId(topic: HotFeedTopic, item?: HotFeedItem): string {
@@ -306,6 +309,7 @@ export function findStoryFallback(topic: HotFeedTopic, items: HotFeedItem[]): Ho
 export async function loadAiNewsStory(storyId: string, options: LoadAiNewsStoryOptions = {}): Promise<Story> {
   const signal = options.signal;
   const fetcher = options.fetcher || defaultFetcher;
+  const pinnedLang = options.lang ?? getCurrentLang();
   const retries = Math.max(0, Math.floor(options.retries ?? 2));
   const retryDelayMs = Math.max(0, options.retryDelayMs ?? 150);
   let lastError: unknown;
@@ -313,7 +317,7 @@ export async function loadAiNewsStory(storyId: string, options: LoadAiNewsStoryO
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     throwIfAborted(signal);
     try {
-      const payload = await withAbort(Promise.resolve().then(() => fetcher(storyId, signal)), signal);
+      const payload = await withAbort(Promise.resolve().then(() => fetcher(storyId, signal, pinnedLang)), signal);
       return await storyFromPayload(payload);
     } catch (error) {
       if (isAbortError(error) || signal?.aborted) throw signal?.aborted && !isAbortError(error) ? abortError() : error;
@@ -322,39 +326,44 @@ export async function loadAiNewsStory(storyId: string, options: LoadAiNewsStoryO
       await waitForRetry(retryDelayMs * (attempt + 1), signal);
     }
   }
-  throw lastError || new Error("AI HOT 详情加载失败");
+  throw lastError || new Error(tr("AI HOT 详情加载失败", "Failed to load AI HOT story"));
 }
+
+const prefetchKey = (storyId: string, lang: Lang = getCurrentLang()) => `${lang}:${storyId}`;
 
 export function prefetchAiNewsStory(storyId: string, options: PrefetchAiNewsStoryOptions = {}): Promise<Story> {
   const now = options.now || Date.now;
-  const existing = prefetchedStories.get(storyId);
+  const pinnedLang = options.lang ?? getCurrentLang();
+  const cacheKey = prefetchKey(storyId, pinnedLang);
+  const existing = prefetchedStories.get(cacheKey);
   if (existing && existing.expiresAt > now()) return existing.promise;
-  if (existing) prefetchedStories.delete(storyId);
+  if (existing) prefetchedStories.delete(cacheKey);
 
   const ttlMs = Math.max(0, options.prefetchTtlMs ?? PREFETCH_TTL_MS);
   const entry: PrefetchedStoryEntry = { promise: Promise.resolve({}), expiresAt: Number.POSITIVE_INFINITY };
-  const promise = loadAiNewsStory(storyId, options).then((story) => {
-    if (prefetchedStories.get(storyId) === entry) entry.expiresAt = now() + ttlMs;
+  const promise = loadAiNewsStory(storyId, { ...options, lang: pinnedLang }).then((story) => {
+    if (prefetchedStories.get(cacheKey) === entry) entry.expiresAt = now() + ttlMs;
     return story;
   });
   entry.promise = promise;
-  prefetchedStories.set(storyId, entry);
+  prefetchedStories.set(cacheKey, entry);
   while (prefetchedStories.size > PREFETCH_CACHE_LIMIT) {
     const oldest = prefetchedStories.keys().next().value as string | undefined;
     if (!oldest) break;
     prefetchedStories.delete(oldest);
   }
   void promise.catch(() => {
-    if (prefetchedStories.get(storyId) === entry) prefetchedStories.delete(storyId);
+    if (prefetchedStories.get(cacheKey) === entry) prefetchedStories.delete(cacheKey);
   });
   return promise;
 }
 
 export function takePrefetchedAiNewsStory(storyId: string, options: TakePrefetchedAiNewsStoryOptions = {}): Promise<Story> | undefined {
-  const entry = prefetchedStories.get(storyId);
+  const cacheKey = prefetchKey(storyId);
+  const entry = prefetchedStories.get(cacheKey);
   if (!entry) return undefined;
   if (entry.expiresAt <= (options.now || Date.now)()) {
-    prefetchedStories.delete(storyId);
+    prefetchedStories.delete(cacheKey);
     return undefined;
   }
   return entry.promise;

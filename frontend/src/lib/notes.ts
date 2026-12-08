@@ -2,6 +2,7 @@
 // 只存本地 localStorage，不上传、不进仓库。对应投研框架第 7 层「沉淀」。
 
 import { storageSet, storageRemove } from "@/lib/storage";
+import { getCurrentLang, type Lang } from "./lang.ts";
 
 export interface Note {
   id: string;
@@ -9,6 +10,27 @@ export interface Note {
   title: string;  // 如「每日复盘 2026-07-04」「AI 算力 今日要点」「问 AI · 600519」
   content: string; // markdown 正文
   ts: number;      // 保存时间戳(ms)
+}
+
+const NOTE_KIND_EN: Record<string, string> = {
+  复盘: "Review",
+  今日要点: "Key Takeaways",
+  问AI: "Ask AI",
+  多空辩论: "Bull vs. Bear",
+  反思审计: "Reflection Audit",
+};
+
+const NOTE_KIND_ZH: Record<string, string> = {
+  Review: "复盘",
+  "Key Takeaways": "今日要点",
+  "Ask AI": "问AI",
+  "Bull vs. Bear": "多空辩论",
+  "Reflection Audit": "反思审计",
+};
+
+export function formatNoteKind(kind: string, lang: Lang = getCurrentLang()): string {
+  if (lang === "en") return NOTE_KIND_EN[kind] || kind;
+  return NOTE_KIND_ZH[kind] || kind;
 }
 
 const KEY = "vr-notes";

@@ -3,6 +3,7 @@
 // 各页面只关心事件本身，不该各写一遍拆行/解码逻辑。
 
 import { ApiError, apiUrl, authHeaders } from "@/lib/api";
+import { tr } from "./lang.ts";
 
 export type NdjsonEvent = Record<string, any>;
 
@@ -27,28 +28,28 @@ export async function streamNdjson(
     });
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError") throw e;
-    throw new ApiError("连接不到后端，请先启动 backend（uvicorn app:app --port 8900）", 0);
+    throw new ApiError(tr("连接不到后端，请先启动 backend（uvicorn app:app --port 8900）", "Unable to reach the backend service. Please make sure the server is running."), 0);
   }
 
   if (!resp.ok) {
     let detail: any = null;
     try { detail = await resp.json(); } catch { /* 无 JSON body 就用状态码兜底 */ }
     if (resp.status === 401) {
-      throw new ApiError("后端开启了访问鉴权（VR_API_KEY）：请在「接入 AI」页底部填写后端访问密钥", 401);
+      throw new ApiError(tr("后端开启了访问鉴权（VR_API_KEY）：请在「接入 AI」页底部填写后端访问密钥", "Backend authentication is enabled (VR_API_KEY). Please enter the access key in Settings."), 401);
     }
     throw new ApiError(detail?.detail || `HTTP ${resp.status}`, resp.status);
   }
-  if (!resp.body) throw new ApiError("后端无响应流", 502);
+  if (!resp.body) throw new ApiError(tr("后端无响应流", "Backend returned an empty response stream."), 502);
 
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
   const abort = () => { void reader.cancel().catch(() => undefined); };
-  const checkAbort = () => { if (signal?.aborted) throw new DOMException("已中止", "AbortError"); };
+  const checkAbort = () => { if (signal?.aborted) throw new DOMException(tr("已中止", "Aborted"), "AbortError"); };
   const dispatch = (line: string) => {
     if (!line.trim()) return;
     let event: NdjsonEvent;
-    try { event = JSON.parse(line); } catch { throw new ApiError("响应流格式异常，请重试", 502); }
+    try { event = JSON.parse(line); } catch { throw new ApiError(tr("响应流格式异常，请重试", "Malformed response stream. Please try again."), 502); }
     checkAbort();
     onEvent(event);
   };

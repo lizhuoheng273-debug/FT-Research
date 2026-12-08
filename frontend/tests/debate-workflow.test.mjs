@@ -63,6 +63,7 @@ test('debate client uses server config, forwards failures and requires a termina
   vm.runInNewContext(compile(await readFile(new URL('../src/lib/agents.ts',import.meta.url),'utf8')),{exports,require(name){
     if(name==='@/lib/api')return{ApiError:Error};
     if(name==='@/lib/llm')return{loadLlm:()=>null};
+    if(name==='./lang.ts'||name==='./lang'||name==='@/lib/lang')return{getCurrentLang:()=>'zh',tr:(zh)=>zh};
     if(name==='@/lib/ndjson')return{streamNdjson:async(url,body,callback)=>{requests.push({url,body});events.forEach(callback);}};
   }});
   await exports.debateStream('600519',1,{onStageDone:(_s,_l,_c,f)=>{failed=f;}});

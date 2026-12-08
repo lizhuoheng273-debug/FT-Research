@@ -28,6 +28,34 @@ SCOPE_FRAMEWORKS: dict[AnalysisScope, str] = {
 完整分析依次覆盖：结论与关键数据；估值、财报质量与行业景气；资金、筹码与机构行为；大盘—板块—个股联动；K 线、EMA/均线、成交量与关键位置；催化、风险、情景验证与失效条件；数据缺口。""",
 }
 
+_COMMON_RULES_EN = """Research rules
+- Prioritize objective data. Use tools for required market, financial, flow, sector, or event data. Never invent figures or substitute opinion for fact.
+- Distinguish facts, inferences, and conditions to verify. Identify data gaps when tools are unavailable or the sample is insufficient.
+- Use technical levels, support and resistance, moving averages, and volume only to describe market conditions and what would validate them. Give no trading, sizing, stop-loss, price-target, rating, or return guidance.
+- The user's explicit subject takes priority over the page's default scope. Answer simple factual questions directly, cover only relevant areas for focused questions, and reserve the full framework for comprehensive analysis.
+"""
+
+_SCOPE_FRAMEWORKS_EN = {
+    "general": "General research: lead with verifiable facts, figures, and sources. Use a compact table for multiple forecasts or data points. Explain causes or effects briefly when requested. Avoid irrelevant frameworks and generic risk commentary.",
+    "market": "Market review: cover overall index performance, volume and key levels, breadth and short-term sentiment, sector rotation and flow participation, leading names, bellwethers and laggards, global market links, scenario checks, invalidation conditions, and data gaps.",
+    "index": "Index research: cover trends across time horizons and chart structure, EMAs and moving averages, volume, volatility and key levels, breadth and sector contributions, global and macro links, verification and invalidation conditions, and data gaps.",
+    "sector": "Sector research: cover relative strength and price-volume history, inflows, breadth and persistence, leaders, bellwethers and laggards, industry conditions, earnings and catalysts, scenarios for advances, declines or consolidation, invalidation conditions, and data gaps.",
+    "stock": "Stock research: cover key findings and figures, valuation, earnings quality and industry conditions, flows, ownership positioning and institutional activity, market-sector-stock links, chart structure, EMAs and moving averages, volume and key levels, catalysts, risks, scenario checks, invalidation conditions, and data gaps.",
+}
+
+_EN_SCOPES = {
+    "stock": re.compile(r"\b(?:stock|company fundamentals|equity)\b", re.I),
+    "sector": re.compile(r"\b(?:sector|industry|supply chain)\b", re.I),
+    "index": re.compile(r"\b(?:index|nasdaq|s&p\s*500|dow jones|csi\s*300)\b", re.I),
+    "market": re.compile(r"\b(?:market review|market sentiment|market breadth|a-share market)\b", re.I),
+}
+_EN_FULL = re.compile(
+    r"\b(?:comprehensive|full|in-depth|complete|systematic)\s+"
+    r"(?:(?:market|sector|industry|index|stock|equity)\s+)?(?:analysis|review)\b",
+    re.I,
+)
+_EN_FACT = re.compile(r"^(?:what (?:is|was|are|were)|how (?:many|much)|when (?:is|was|will))\b", re.I)
+
 _STOCK_RE = re.compile(r"(?:个股|这只股票|该股|股票|公司基本面)")
 _SIX_DIGIT_RE = re.compile(r"\b\d{6}\b")
 _SECTOR_RE = re.compile(r"(?:板块|行业|赛道|产业链)")
@@ -73,10 +101,24 @@ def resolve_answer_mode(question: str) -> Literal["fact", "focused", "full"]:
     return "focused"
 
 
-def build_guidance(default_scope: AnalysisScope, messages: list[dict] | None = None) -> str:
+def build_guidance(default_scope: AnalysisScope, messages: list[dict] | None = None, lang: Literal["zh", "en"] = "zh") -> str:
     question = latest_question(messages)
     scope = resolve_scope(default_scope, question)
     mode = resolve_answer_mode(question)
+    if lang == "en":
+        if scope == default_scope:
+            scope = next((name for name, pattern in _EN_SCOPES.items() if pattern.search(question)), scope)
+        if _EN_FULL.search(question):
+            mode = "full"
+        elif mode == "focused" and len(question) <= 100 and _EN_FACT.search(question):
+            mode = "fact"
+        rule = {
+            "fact": "Answer the factual question directly with the key figures or a comparison table. Include only necessary dates and sources.",
+            "focused": "Cover only the relevant research areas and ignore unrelated page context.",
+            "full": "Use the framework for the resolved scope. Lead with objective findings, then evidence, conflicts, risks, and data gaps.",
+        }[mode]
+        return (f"{_COMMON_RULES_EN}\nPage scope: {default_scope}. Resolved scope: {scope}. Answer mode: {mode}.\n"
+                f"{rule}\n\n{_SCOPE_FRAMEWORKS_EN[scope]}")
     mode_label = {"fact": "事实简答", "focused": "聚焦回答", "full": "完整分析"}[mode]
     if mode == "fact":
         mode_rule = "直接回答事实（一句核心结论 + 关键数字或机构对比表）；只补充必要的数据时间和来源，严禁展开完整研究框架或凑字数套话。"

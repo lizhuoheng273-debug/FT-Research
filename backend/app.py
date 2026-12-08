@@ -21,6 +21,7 @@ from typing import Literal
 
 import requests
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -41,6 +42,8 @@ import myreports as mr
 import reflection as reflect_layer
 import signals
 import glm_config
+import i18n_translate
+from i18n_messages import LocalizedHTTPException, english_message, request_lang
 from financial_news import FinancialNewsScheduler, FinancialNewsService
 from financial_daily import FinancialDailyScheduler, FinancialDailyService
 from aihot_api import AihotClient, REPORT_BASE_URL
@@ -106,6 +109,23 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="FT-Research API", version=__version__, lifespan=lifespan)
 
+
+@app.exception_handler(LocalizedHTTPException)
+async def _localized_http_error(request: Request, exc: LocalizedHTTPException):
+    if request_lang(request) == "en":
+        exc = HTTPException(exc.status_code, exc.english, exc.headers)
+    return await http_exception_handler(request, exc)
+
+
+_MARKDOWN_FIELDS = {"bodyMarkdown", "markdown", "body", "content"}
+
+
+def _localized(payload, request: Request | None, domain: str):
+    if i18n_translate.resolve_lang(request) == "en":
+        return i18n_translate.translate_payload(payload, domain=domain, markdown_keys=_MARKDOWN_FIELDS)
+    return payload
+
+
 # The session database is deliberately separate from market/RSS caches.  A
 # missing password hash keeps local single-user development backwards
 # compatible, while FT_PUBLIC_DEMO refuses to expose private APIs without it.
@@ -123,11 +143,15 @@ app.state.allowed_origins = {item.strip() for item in os.environ.get("FT_ALLOWED
 
 def _background_runner(run, control):
     principal = session_store.principal_by_id(run["principal_id"])
+    context_data = dict(run.get("context") or {})
+    english = context_data.pop("_lang", None) == "en"
     cfg = glm_config.load_glm_config()
     if not cfg.get("apiKey"):
-        yield {"type": "error", "payload": {"code": "model_unconfigured", "message": "后台模型尚未配置"}}
+        message = "后台模型尚未配置"
+        if english:
+            message = english_message(message, "The server-side model is not configured.")
+        yield {"type": "error", "payload": {"code": "model_unconfigured", "message": message}}
         return
-    context_data = dict(run.get("context") or {})
     effort = context_data.pop("_reasoningEffort", "max")
     cfg = {**cfg, "reasoningEffort": effort if effort in {"low", "high", "max"} else "max"}
     context = json.dumps(context_data, ensure_ascii=False)
@@ -145,7 +169,7 @@ def _background_runner(run, control):
             return
         control.reserve()
 
-    for event in chat_layer.run_chat_stream(cfg, history, context, analysis_scope=analysis_scope, allowed_tool_names=allowed_tools(principal), on_llm_call=_charge_call):
+    for event in chat_layer.run_chat_stream(cfg, history, context, analysis_scope=analysis_scope, allowed_tool_names=allowed_tools(principal), on_llm_call=_charge_call, **({"lang": "en"} if english else {})):
         if control.cancelled:
             return
         payload = dict(event.get("payload") or {})
@@ -190,7 +214,8 @@ async def _require_api_key(request: Request, call_next):
         and request.url.path != "/api/health"
     ):
         if request.headers.get("authorization", "") != f"Bearer {_API_KEY}":
-            return JSONResponse({"detail": "未授权：缺少或错误的 API Key（VR_API_KEY）"}, status_code=401)
+            detail = "A valid API key is required." if request_lang(request) == "en" else "未授权：缺少或错误的 API Key（VR_API_KEY）"
+            return JSONResponse({"detail": detail}, status_code=401)
     return await call_next(request)
 
 
@@ -200,7 +225,8 @@ async def _enforce_demo_policy(request: Request, call_next):
         return await call_next(request)
     policy = policy_for(request.method, request.url.path)
     if policy == "deny":
-        return JSONResponse({"detail": "接口不存在"}, status_code=404)
+        detail = "Endpoint not found." if request_lang(request) == "en" else "接口不存在"
+        return JSONResponse({"detail": detail}, status_code=404)
     try:
         if policy == "owner":
             require_owner(request)
@@ -216,7 +242,7 @@ _CODE_RE = r"^\d{6}$"
 def _validate(code: str) -> str:
     code = (code or "").strip()
     if not code.isdigit() or len(code) != 6:
-        raise HTTPException(400, "代码必须是 6 位数字")
+        raise LocalizedHTTPException(400, "代码必须是 6 位数字", 'The stock code must contain six digits.')
     return code
 
 
@@ -239,6 +265,7 @@ class ChatReq(BaseModel):
     # V1 uses the server-side GLM configuration.  The optional legacy field is
     # accepted so old clients fail gracefully, but is never used for API calls.
     llm: LLMConfig | None = None
+    lang: Literal["zh", "en"] | None = None
 
 
 @app.get("/api/ai/status")
@@ -248,12 +275,12 @@ def ai_status():
 
 
 @app.get("/api/ai/news")
-def ai_news(mode: str = "selected", window: str = "24h", limit: int = Query(50, ge=1, le=100)):
+def ai_news(mode: str = "selected", window: str = "24h", limit: int = Query(50, ge=1, le=100), http_request: Request = None):
     """AI HOT selected feed, normalized for the FT-Research frontend."""
     try:
-        return aihot_client.items(mode=mode, window=window, limit=limit)
+        return _localized(aihot_client.items(mode=mode, window=window, limit=limit), http_request, "ai-news")
     except Exception as exc:  # noqa: BLE001 - translate upstream failure
-        raise HTTPException(502, f"AI HOT 暂时不可用：{exc}") from exc
+        raise LocalizedHTTPException(502, f"AI HOT 暂时不可用：{exc}", 'AI HOT news is temporarily unavailable.') from exc
 
 
 class RssResolveReq(BaseModel):
@@ -301,13 +328,23 @@ class FinancialNewsFollowingReq(BaseModel):
 
 
 @app.get("/api/ai/rss/sources")
-def ai_rss_sources(urls: list[str] = Query(default=[])):
+def ai_rss_sources(urls: list[str] = Query(default=[]), http_request: Request = None):
     """Return built-in and explicitly requested custom source snapshots.
 
     The URL list is only a cache lookup hint from the visitor's browser; it is
-    not persisted as a server-side subscription relationship.
+    not persisted as a server-side subscription relationship. Custom user feeds
+    are never sent to external translation models.
     """
-    return {"sources": rss_catalog.sources(urls), "refreshing": rss_catalog.is_refreshing_builtins()}
+    sources = rss_catalog.sources(urls)
+    if i18n_translate.resolve_lang(http_request) == "en":
+        localized_sources = [
+            src if isinstance(src, dict) and src.get("region") == "custom"
+            else _localized(src, http_request, "ai-news")
+            for src in sources
+        ]
+    else:
+        localized_sources = sources
+    return {"sources": localized_sources, "refreshing": rss_catalog.is_refreshing_builtins()}
 
 
 @app.post("/api/ai/rss/refresh-all")
@@ -322,11 +359,11 @@ def ai_rss_resolve(request: RssResolveReq):
     try:
         return {"source": rss_catalog.resolve(request.url)}
     except RssSecurityError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise LocalizedHTTPException(400, str(exc), 'The RSS feed URL is invalid or unsupported.') from exc
     except RssFetchError as exc:
-        raise HTTPException(502, str(exc)) from exc
+        raise LocalizedHTTPException(502, str(exc), 'The RSS feed is temporarily unavailable.') from exc
     except Exception as exc:  # noqa: BLE001 - translate malformed feed boundary
-        raise HTTPException(422, f"RSS/Atom 解析失败：{exc}") from exc
+        raise LocalizedHTTPException(422, f"RSS/Atom 解析失败：{exc}", 'The RSS or Atom feed could not be parsed.') from exc
 
 
 @app.post("/api/ai/rss/refresh")
@@ -339,12 +376,22 @@ def ai_rss_refresh(request: RssRefreshReq, http_request: Request):
     try:
         source_id = rss_catalog.refresh_identity(request.sourceId, request.url)
     except KeyError as exc:
-        raise HTTPException(404, "RSS 信源不存在") from exc
+        raise LocalizedHTTPException(404, "RSS 信源不存在", 'RSS source not found.') from exc
     except (RssSecurityError, ValueError) as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise LocalizedHTTPException(400, str(exc), 'The RSS source URL is invalid or unsupported.') from exc
 
     if request.url is not None and os.environ.get("FT_PUBLIC_DEMO", "false").lower() in {"1", "true", "yes"}:
         require_owner(http_request)
+
+    def _localize_rss_result(payload: dict[str, object]) -> dict[str, object]:
+        # Custom user-supplied RSS feeds may contain private/token-gated content;
+        # never send them to external translation models or shared cache.
+        if request.url is not None:
+            return payload
+        src = payload.get("source")
+        if isinstance(src, dict) and src.get("region") == "custom":
+            return payload
+        return _localized(payload, http_request, "ai-rss")
 
     now = _rss_refresh_clock()
     with _rss_refresh_attempts_lock:
@@ -358,12 +405,12 @@ def ai_rss_refresh(request: RssRefreshReq, http_request: Request):
             remaining = RSS_REFRESH_COOLDOWN_SECONDS - (now - last_attempt)
             if remaining > 0:
                 retry_after = max(1, math.ceil(remaining))
-                return {
+                return _localize_rss_result({
                     "source": _rss_refresh_results[source_id]["source"],
                     "outcome": "current",
                     "addedCount": 0,
                     "retryAfter": retry_after,
-                }
+                })
 
         if refresh_flight is None:
             _rss_refresh_attempts[source_id] = now
@@ -375,16 +422,16 @@ def ai_rss_refresh(request: RssRefreshReq, http_request: Request):
         refresh_flight.event.wait()
         if refresh_flight.error is not None:
             status_code, detail, headers = refresh_flight.error
-            raise HTTPException(status_code=status_code, detail=detail, headers=headers)
+            raise LocalizedHTTPException(status_code=status_code, detail=detail, english="The RSS source could not be refreshed.", headers=headers)
         assert refresh_flight.result is not None
         if refresh_flight.result["outcome"] == "cached":
-            return refresh_flight.result
-        return {
+            return _localize_rss_result(refresh_flight.result)
+        return _localize_rss_result({
             "source": refresh_flight.result["source"],
             "outcome": "current",
             "addedCount": 0,
             "retryAfter": retry_after,
-        }
+        })
 
     result = None
     failure = None
@@ -395,10 +442,10 @@ def ai_rss_refresh(request: RssRefreshReq, http_request: Request):
         raise
     except KeyError as exc:
         failure = (404, "RSS 信源不存在", None)
-        raise HTTPException(404, "RSS 信源不存在") from exc
+        raise LocalizedHTTPException(404, "RSS 信源不存在", 'RSS source not found.') from exc
     except (RssSecurityError, ValueError) as exc:
         failure = (400, str(exc), None)
-        raise HTTPException(400, str(exc)) from exc
+        raise LocalizedHTTPException(400, str(exc), 'The RSS source URL is invalid or unsupported.') from exc
     finally:
         with _rss_refresh_attempts_lock:
             if result is not None:
@@ -410,31 +457,31 @@ def ai_rss_refresh(request: RssRefreshReq, http_request: Request):
             _rss_refresh_inflight.pop(source_id)
             refresh_flight.event.set()
     assert result is not None
-    return result
+    return _localize_rss_result(result)
 
 
 @app.get("/api/ai/news/hot-topics")
-def ai_hot_topics():
+def ai_hot_topics(http_request: Request = None):
     try:
-        return aihot_client.hot_topics()
+        return _localized(aihot_client.hot_topics(), http_request, "ai-news")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"AI HOT 热点榜暂时不可用：{exc}") from exc
+        raise LocalizedHTTPException(502, f"AI HOT 热点榜暂时不可用：{exc}", 'AI HOT trending topics are temporarily unavailable.') from exc
 
 
 @app.get("/api/ai/news/stories/{public_id}")
-def ai_story(public_id: str):
+def ai_story(public_id: str, http_request: Request = None):
     try:
-        return aihot_client.story(public_id)
+        return _localized(aihot_client.story(public_id), http_request, "ai-news")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"AI HOT 事件详情暂时不可用：{exc}") from exc
+        raise LocalizedHTTPException(502, f"AI HOT 事件详情暂时不可用：{exc}", 'AI HOT story details are temporarily unavailable.') from exc
 
 
 @app.get("/api/ai/news/snapshot")
-def ai_selected_snapshot():
+def ai_selected_snapshot(http_request: Request = None):
     try:
-        return aihot_client.selected_snapshot()
+        return _localized(aihot_client.selected_snapshot(), http_request, "ai-news")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"AI HOT 快照暂时不可用：{exc}") from exc
+        raise LocalizedHTTPException(502, f"AI HOT 快照暂时不可用：{exc}", 'The AI HOT snapshot is temporarily unavailable.') from exc
 
 
 @app.get("/api/ai/news/changes")
@@ -442,68 +489,75 @@ def ai_selected_changes():
     try:
         return aihot_client.selected_changes()
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"AI HOT 增量暂时不可用：{exc}") from exc
+        raise LocalizedHTTPException(502, f"AI HOT 增量暂时不可用：{exc}", 'AI HOT updates are temporarily unavailable.') from exc
 
 
 @app.get("/api/ai/dailies/latest")
-def ai_daily_latest():
+def ai_daily_latest(http_request: Request = None):
     try:
-        return aihot_client.daily()
+        return _localized(aihot_client.daily(), http_request, "ai-reports")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"AI HOT 日报暂时不可用：{exc}") from exc
+        raise LocalizedHTTPException(502, f"AI HOT 日报暂时不可用：{exc}", 'The AI HOT daily briefing is temporarily unavailable.') from exc
 
 
 @app.get("/api/ai/dailies/{date}")
-def ai_daily(date: str):
+def ai_daily(date: str, http_request: Request = None):
     try:
-        return aihot_client.daily(date)
+        return _localized(aihot_client.daily(date), http_request, "ai-reports")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"AI HOT 日报暂时不可用：{exc}") from exc
+        raise LocalizedHTTPException(502, f"AI HOT 日报暂时不可用：{exc}", 'The AI HOT daily briefing is temporarily unavailable.') from exc
 
 
 @app.get("/api/ai/reports/index")
-def ai_reports_index(kind: str = Query("daily"), refresh: bool = Query(False), force: bool = Query(False)):
+def ai_reports_index(kind: str = Query("daily"), refresh: bool = Query(False), force: bool = Query(False), http_request: Request = None):
     if kind not in {"daily", "weekly", "monthly"}:
-        raise HTTPException(400, "kind 必须是 daily、weekly 或 monthly")
+        raise LocalizedHTTPException(400, "kind 必须是 daily、weekly 或 monthly", 'kind must be daily, weekly, or monthly.')
     if kind == "daily":
         items = report_archive.list_periods(kind)
     else:
         items = aihot_reports.list_periods(kind, force=refresh or force)
-    return {"kind": kind, "items": items}
+    return _localized({"kind": kind, "items": items}, http_request, "ai-reports")
 
 
 @app.get("/api/ai/reports/items/{item_id}")
-def ai_reports_item_detail(item_id: str, lang: Literal["zh", "original"] = Query("zh")):
+def ai_reports_item_detail(item_id: str, lang: str = Query("zh"), http_request: Request = None):
+    english = i18n_translate.resolve_lang(http_request, lang if http_request is None else None) == "en"
     try:
-        return aihot_edition_client.item_detail(item_id, lang=lang)
+        if english:
+            try:
+                detail = aihot_edition_client.item_detail(item_id, lang="original")
+            except Exception:
+                detail = aihot_edition_client.item_detail(item_id, lang="zh")
+            return i18n_translate.translate_payload(detail, domain="ai-reports", markdown_keys=_MARKDOWN_FIELDS)
+        return aihot_edition_client.item_detail(item_id, lang="original" if lang == "original" else "zh")
     except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise LocalizedHTTPException(400, str(exc), 'The item ID or article format is invalid.') from exc
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code == 404:
-            raise HTTPException(404, "该资讯详情不存在") from exc
-        raise HTTPException(502, "资讯详情暂不可用") from exc
+            raise LocalizedHTTPException(404, "该资讯详情不存在", 'Article not found.') from exc
+        raise LocalizedHTTPException(502, "资讯详情暂不可用", 'Article details are temporarily unavailable.') from exc
     except Exception as exc:
-        raise HTTPException(502, "资讯详情暂不可用") from exc
+        raise LocalizedHTTPException(502, "资讯详情暂不可用", 'Article details are temporarily unavailable.') from exc
 
 
 @app.get("/api/ai/reports/editions/{kind}")
-def ai_reports_editions(kind: Literal["daily", "weekly", "monthly"]):
+def ai_reports_editions(kind: Literal["daily", "weekly", "monthly"], http_request: Request = None):
     try:
-        return aihot_edition_client.report_editions(kind)
+        return _localized(aihot_edition_client.report_editions(kind), http_request, "ai-reports")
     except Exception as exc:
-        raise HTTPException(502, "报告归档暂不可用") from exc
+        raise LocalizedHTTPException(502, "报告归档暂不可用", 'The report archive is temporarily unavailable.') from exc
 
 
 @app.get("/api/ai/reports/editions/{kind}/{period}")
-def ai_reports_edition(kind: Literal["daily", "weekly", "monthly"], period: str):
+def ai_reports_edition(kind: Literal["daily", "weekly", "monthly"], period: str, http_request: Request = None):
     try:
-        return aihot_edition_client.report_edition(kind, period)
+        return _localized(aihot_edition_client.report_edition(kind, period), http_request, "ai-reports")
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code == 404:
-            raise HTTPException(404, "该期报告暂无内容") from exc
-        raise HTTPException(502, "报告暂不可用") from exc
+            raise LocalizedHTTPException(404, "该期报告暂无内容", 'No report is available for this period.') from exc
+        raise LocalizedHTTPException(502, "报告暂不可用", 'The report is temporarily unavailable.') from exc
     except Exception as exc:
-        raise HTTPException(502, "报告暂不可用") from exc
+        raise LocalizedHTTPException(502, "报告暂不可用", 'The report is temporarily unavailable.') from exc
 
 
 @app.get("/api/ai/reports/editions/{kind}/{period}/headline-image")
@@ -511,43 +565,43 @@ def ai_reports_headline_image(kind: Literal["daily", "weekly", "monthly"], perio
     try:
         return aihot_edition_client.edition_headline_image(kind, period)
     except ValueError as exc:
-        raise HTTPException(400, "报告期格式不正确") from exc
+        raise LocalizedHTTPException(400, "报告期格式不正确", 'Invalid report period format.') from exc
 
 
 @app.get("/api/ai/reports/daily/latest")
-def ai_report_daily_latest():
+def ai_report_daily_latest(http_request: Request = None):
     periods = report_archive.list_periods("daily")
     if not periods:
-        raise HTTPException(404, "暂无日报快照")
-    return {"kind": "daily", "period": periods[0]["period"], "report": report_archive.load_daily(periods[0]["period"]), "stale": False}
+        raise LocalizedHTTPException(404, "暂无日报快照", 'No daily briefing is available.')
+    return _localized({"kind": "daily", "period": periods[0]["period"], "report": report_archive.load_daily(periods[0]["period"]), "stale": False}, http_request, "ai-reports")
 
 
 @app.get("/api/ai/reports/daily/{date}")
-def ai_report_daily(date: str):
+def ai_report_daily(date: str, http_request: Request = None):
     report = report_archive.load_daily(date)
     if not report:
-        raise HTTPException(404, "该日期暂无日报快照")
-    return {"kind": "daily", "period": date, "report": report, "stale": False}
+        raise LocalizedHTTPException(404, "该日期暂无日报快照", 'No daily briefing is available for this date.')
+    return _localized({"kind": "daily", "period": date, "report": report, "stale": False}, http_request, "ai-reports")
 
 
 @app.get("/api/ai/reports/{kind}/latest")
-def ai_report_period_latest(kind: str, refresh: bool = Query(False), force: bool = Query(False)):
+def ai_report_period_latest(kind: str, refresh: bool = Query(False), force: bool = Query(False), http_request: Request = None):
     if kind not in {"weekly", "monthly"}:
-        raise HTTPException(400, "kind 必须是 weekly 或 monthly")
+        raise LocalizedHTTPException(400, "kind 必须是 weekly 或 monthly", 'kind must be weekly or monthly.')
     try:
-        return aihot_reports.fetch_period(kind, force=refresh or force)
+        return _localized(aihot_reports.fetch_period(kind, force=refresh or force), http_request, "ai-reports")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"AI HOT {kind} 暂时不可用：{exc}") from exc
+        raise LocalizedHTTPException(502, f"AI HOT {kind} 暂时不可用：{exc}", 'The AI HOT report is temporarily unavailable.') from exc
 
 
 @app.get("/api/ai/reports/{kind}/{period}")
-def ai_report_period(kind: str, period: str, refresh: bool = Query(False), force: bool = Query(False)):
+def ai_report_period(kind: str, period: str, refresh: bool = Query(False), force: bool = Query(False), http_request: Request = None):
     if kind not in {"weekly", "monthly"}:
-        raise HTTPException(400, "kind 必须是 weekly 或 monthly")
+        raise LocalizedHTTPException(400, "kind 必须是 weekly 或 monthly", 'kind must be weekly or monthly.')
     try:
-        return aihot_reports.fetch_period(kind, period, force=refresh or force)
+        return _localized(aihot_reports.fetch_period(kind, period, force=refresh or force), http_request, "ai-reports")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"AI HOT {kind} 暂时不可用：{exc}") from exc
+        raise LocalizedHTTPException(502, f"AI HOT {kind} 暂时不可用：{exc}", 'The AI HOT report is temporarily unavailable.') from exc
 
 
 @app.post("/api/chat")
@@ -558,11 +612,14 @@ def chat(req: ChatReq, request: Request = None):  # type: ignore[assignment]
     - 订阅接入（provider=cli-*）：调本机已登录的 CLI，stdout 边出边流（数据靠 context）。
     配置错误（缺 key / 未装 CLI）走 HTTP 400；运行时错误走流内 error 事件。用户配置随请求传入，后端不持久化。
     """
+    lang = i18n_translate.resolve_lang(request, req.lang)
+    if request is not None:
+        request.state.response_lang = lang
     if not req.messages:
-        raise HTTPException(400, "messages 不能为空")
+        raise LocalizedHTTPException(400, "messages 不能为空", 'messages must not be empty.')
     cfg = glm_config.load_glm_config()
     if not cfg["apiKey"]:
-        raise HTTPException(400, "GLM 尚未配置：请在 backend/.env 设置 GLM_API_KEY")
+        raise LocalizedHTTPException(400, "GLM 尚未配置：请在 backend/.env 设置 GLM_API_KEY", 'GLM is not configured. Set GLM_API_KEY in backend/.env.')
     allowed_tool_names: set[str] | None = None
     on_llm_call = None
     public_demo = os.environ.get("FT_PUBLIC_DEMO", "false").lower() in {"1", "true", "yes"}
@@ -575,7 +632,7 @@ def chat(req: ChatReq, request: Request = None):  # type: ignore[assignment]
             limiter.reserve_question(principal)
             limiter.reserve(principal, client_ip)
         except LimitExceeded as exc:
-            raise HTTPException(429, str(exc)) from exc
+            raise LocalizedHTTPException(429, str(exc), english_message(str(exc), "The usage limit has been reached. Please try again later.")) from exc
         allowed_tool_names = allowed_tools(principal)
         first_round = True
 
@@ -590,19 +647,18 @@ def chat(req: ChatReq, request: Request = None):  # type: ignore[assignment]
 
     def gen():
         try:
+            options = {"lang": lang} if lang == "en" else {}
             if allowed_tool_names is not None:
-                if req.analysis_scope != "general":
-                    events = chat_layer.run_chat_stream(cfg, req.messages, req.context, req.analysis_scope, allowed_tool_names=allowed_tool_names, on_llm_call=on_llm_call)
-                else:
-                    events = chat_layer.run_chat_stream(cfg, req.messages, req.context, allowed_tool_names=allowed_tool_names, on_llm_call=on_llm_call)
-            elif req.analysis_scope != "general":
-                events = chat_layer.run_chat_stream(cfg, req.messages, req.context, req.analysis_scope)
-            else:
-                events = chat_layer.run_chat_stream(cfg, req.messages, req.context)
+                options.update(allowed_tool_names=allowed_tool_names, on_llm_call=on_llm_call)
+            scope_args = (req.analysis_scope,) if req.analysis_scope != "general" else ()
+            events = chat_layer.run_chat_stream(cfg, req.messages, req.context, *scope_args, **options)
             for ev in events:
                 yield json.dumps(ev, ensure_ascii=False) + "\n"
         except Exception as e:  # noqa: BLE001 — 运行时错误以流内事件上报，不中断连接
-            yield json.dumps({"type": "error", "message": f"对话失败：{e}"}, ensure_ascii=False) + "\n"
+            message = f"对话失败：{e}"
+            if lang == "en":
+                message = english_message(str(e), "The chat response failed. Please try again.") if isinstance(e, LimitExceeded) else "The chat response failed. Please try again."
+            yield json.dumps({"type": "error", "message": message}, ensure_ascii=False) + "\n"
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 
@@ -613,24 +669,25 @@ def _check_llm(llm: LLMConfig) -> dict:
     配置问题走 HTTP 400（前端能弹提示引导去「接入 AI」页），运行时错误留给流内 error 事件。
     """
     if not llm.model:
-        raise HTTPException(400, "缺少模型配置，请先在「接入 AI」里选择")
+        raise LocalizedHTTPException(400, "缺少模型配置，请先在「接入 AI」里选择", 'Select a model in AI settings.')
     if llm.provider.startswith("cli-"):
         kind = llm.provider[4:]
         if not cli_runtime.detect_cli(kind):
-            raise HTTPException(400, f"未检测到「{kind}」对应的本机命令。请先安装并登录该 CLI，或改用「API 接入」。")
+            raise LocalizedHTTPException(400, f"未检测到「{kind}」对应的本机命令。请先安装并登录该 CLI，或改用「API 接入」。", f"The {kind} CLI was not found. Install it and sign in, or use an API connection.")
     elif not llm.apiKey or not llm.baseURL:
-        raise HTTPException(400, "缺少 Base URL 或 API Key，请先在「接入 AI」里填写")
+        raise LocalizedHTTPException(400, "缺少 Base URL 或 API Key，请先在「接入 AI」里填写", 'Enter a base URL and an API key in AI settings.')
     return llm.model_dump()
 
 
-def _ndjson(events):
+def _ndjson(events, lang: Literal["zh", "en"] = "zh"):
     """把事件生成器包成 NDJSON 流；运行时异常转成流内 error 事件，不中断连接。"""
     def gen():
         try:
             for ev in events():
                 yield json.dumps(ev, ensure_ascii=False) + "\n"
         except Exception as e:  # noqa: BLE001
-            yield json.dumps({"type": "error", "message": str(e)}, ensure_ascii=False) + "\n"
+            message = "The AI service is temporarily unavailable." if lang == "en" else str(e)
+            yield json.dumps({"type": "error", "message": message}, ensure_ascii=False) + "\n"
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 
@@ -638,6 +695,7 @@ def _ndjson(events):
 class DebateReq(BaseModel):
     code: str
     rounds: int = 1
+    lang: Literal["zh", "en"] | None = None
 
 
 @app.post("/api/debate")
@@ -646,10 +704,13 @@ def debate(req: DebateReq, request: Request = None):  # type: ignore[assignment]
 
     刻意不产出买卖结论——终点是「分歧点 + 验证清单」，判断留给用户自己。
     """
+    lang = i18n_translate.resolve_lang(request, req.lang)
+    if request is not None:
+        request.state.response_lang = lang
     code = _validate(req.code)
     cfg = glm_config.load_glm_config()
     if not cfg.get("apiKey"):
-        raise HTTPException(400, "尚未配置后台 GLM，请先在后端配置 GLM_API_KEY")
+        raise LocalizedHTTPException(400, "尚未配置后台 GLM，请先在后端配置 GLM_API_KEY", 'The server-side GLM model is not configured. Set GLM_API_KEY on the server.')
     public_demo = os.environ.get("FT_PUBLIC_DEMO", "false").lower() in {"1", "true", "yes"}
     if public_demo and request is not None and getattr(request.app.state, "auth", None) is not None:
         enforce_write_csrf(request)
@@ -660,10 +721,10 @@ def debate(req: DebateReq, request: Request = None):  # type: ignore[assignment]
             limiter.reserve_question(principal)
             limiter.reserve(principal, client_ip)
         except LimitExceeded as exc:
-            raise HTTPException(429, str(exc)) from exc
+            raise LocalizedHTTPException(429, str(exc), english_message(str(exc), "The usage limit has been reached. Please try again later.")) from exc
     rounds = 2 if req.rounds >= 2 else 1
     control = debate_layer.DebateControl()
-    events = debate_layer.run_debate_stream(cfg, code, rounds, control=control)
+    events = debate_layer.run_debate_stream(cfg, code, rounds, control=control, **({"lang": "en"} if lang == "en" else {}))
 
     async def stream():
         import asyncio
@@ -675,7 +736,8 @@ def debate(req: DebateReq, request: Request = None):  # type: ignore[assignment]
                     break
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception:
-            yield json.dumps({"type": "error", "message": "辩论服务暂不可用，请稍后重试"}, ensure_ascii=False) + "\n"
+            message = "The debate service is temporarily unavailable. Please try again." if lang == "en" else "辩论服务暂不可用，请稍后重试"
+            yield json.dumps({"type": "error", "message": message}, ensure_ascii=False) + "\n"
         finally:
             control.cancel(background=True)
 
@@ -685,16 +747,26 @@ def debate(req: DebateReq, request: Request = None):  # type: ignore[assignment]
 class ReflectReq(BaseModel):
     source: str
     title: str = ""
-    llm: LLMConfig
+    llm: LLMConfig | None = None
+    lang: Literal["zh", "en"] | None = None
 
 
 @app.post("/api/reflect")
-def reflect(req: ReflectReq):
+def reflect(req: ReflectReq, request: Request = None):
     """反思：对一段已写好的分析做推理审计（哪些有数据支撑、最脆弱一环、验证清单），流式 NDJSON。"""
+    lang = i18n_translate.resolve_lang(request, req.lang)
+    if request is not None:
+        request.state.response_lang = lang
     if not (req.source or "").strip():
-        raise HTTPException(400, "source 不能为空")
-    cfg = _check_llm(req.llm)
-    return _ndjson(lambda: reflect_layer.run_reflection_stream(cfg, req.source, req.title))
+        raise LocalizedHTTPException(400, "source 不能为空", 'source must not be empty.')
+    if req.llm is not None and (req.llm.apiKey or req.llm.provider.startswith("cli-")):
+        cfg = _check_llm(req.llm)
+    else:
+        cfg = glm_config.load_glm_config()
+        if not cfg.get("apiKey"):
+            raise LocalizedHTTPException(400, "后端未配置 GLM_API_KEY，请在 backend/.env 中配置后重试", "Server GLM_API_KEY is not configured.")
+    options = {"lang": "en"} if lang == "en" else {}
+    return _ndjson(lambda: reflect_layer.run_reflection_stream(cfg, req.source, req.title, **options), lang)
 
 
 class HoldingIn(BaseModel):
@@ -704,12 +776,14 @@ class HoldingIn(BaseModel):
 
 
 @app.get("/api/portfolio")
-def portfolio_get():
-    """持仓 + 实时盈亏（浮动盈亏红涨绿跌）。"""
+def portfolio_get(http_request: Request = None):
+    """持仓 + 实时盈亏（浮动盈亏红涨绿跌）。私有用户数据不发送到外部翻译模型。"""
+    if http_request is not None:
+        http_request.state.response_lang = i18n_translate.resolve_lang(http_request)
     try:
         return {"data": pf.get_portfolio()}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"持仓读取异常：{e}") from e
+        raise LocalizedHTTPException(502, f"持仓读取异常：{e}", 'The portfolio could not be loaded.') from e
 
 
 @app.post("/api/portfolio/holding")
@@ -717,9 +791,9 @@ def portfolio_add(h: HoldingIn):
     """加一笔持仓（同代码按加权平均成本合并）。存本地，不上传。"""
     code = (h.code or "").strip()
     if not code.isdigit() or len(code) != 6:
-        raise HTTPException(400, "代码必须是 6 位数字")
+        raise LocalizedHTTPException(400, "代码必须是 6 位数字", 'The stock code must contain six digits.')
     if h.shares <= 0:
-        raise HTTPException(400, "数量必须大于 0")
+        raise LocalizedHTTPException(400, "数量必须大于 0", 'The quantity must be greater than zero.')
     # 成本价不限正负：融券 / 返息 / 摊薄后为负成本等情形按结果计算，用户想怎么输就怎么输。
     return {"data": pf.add_holding(code, h.shares, h.cost)}
 
@@ -737,7 +811,9 @@ class ReportIn(BaseModel):
 
 
 @app.get("/api/myreports")
-def myreports_list():
+def myreports_list(http_request: Request = None):
+    if http_request is not None:
+        http_request.state.response_lang = i18n_translate.resolve_lang(http_request)
     return {"data": mr.list_reports()}
 
 
@@ -747,7 +823,7 @@ def myreports_upload(r: ReportIn):
     try:
         return {"data": mr.save_report(r.name, r.content_b64)}
     except mr.ReportError as e:
-        raise HTTPException(400, str(e)) from e
+        raise LocalizedHTTPException(400, str(e), 'The research report could not be uploaded. Check the file and try again.') from e
 
 
 @app.get("/api/myreports/file/{rid}")
@@ -755,7 +831,7 @@ def myreports_file(rid: str):
     """下载/预览某份研报原文件。"""
     hit = mr.report_path(rid)
     if not hit:
-        raise HTTPException(404, "研报不存在")
+        raise LocalizedHTTPException(404, "研报不存在", 'Research report not found.')
     path, name = hit
     return FileResponse(str(path), filename=name)
 
@@ -778,18 +854,18 @@ def portfolio_close(c: CloseIn):
     """记一笔已清仓（已实现盈亏）。存本地。"""
     code = (c.code or "").strip()
     if not code.isdigit() or len(code) != 6:
-        raise HTTPException(400, "代码必须是 6 位数字")
+        raise LocalizedHTTPException(400, "代码必须是 6 位数字", 'The stock code must contain six digits.')
     if c.price <= 0 or c.shares <= 0:
-        raise HTTPException(400, "清仓价与股数必须大于 0")
+        raise LocalizedHTTPException(400, "清仓价与股数必须大于 0", 'The closing price and share count must be greater than zero.')
     # 买入成本不限正负（同持仓录入）：按 (清仓价 - 成本) × 股数 的结果计算已实现盈亏。
     date = (c.date or "").strip()
     if not date:
-        raise HTTPException(400, "请填清仓日期")
+        raise LocalizedHTTPException(400, "请填清仓日期", 'Enter the closing date.')
     from datetime import datetime
     try:
         datetime.strptime(date, "%Y-%m-%d")
     except ValueError:
-        raise HTTPException(400, "清仓日期格式应为 YYYY-MM-DD") from None
+        raise LocalizedHTTPException(400, "清仓日期格式应为 YYYY-MM-DD", 'Use YYYY-MM-DD for the closing date.') from None
     return {"data": pf.close_position(code, date, c.price, c.shares, c.cost)}
 
 
@@ -804,16 +880,16 @@ def portfolio_refresh():
     try:
         return {"data": pf.get_portfolio()}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"刷新失败：{e}") from e
+        raise LocalizedHTTPException(502, f"刷新失败：{e}", 'The portfolio could not be refreshed.') from e
 
 
 @app.get("/api/radar")
-def radar():
+def radar(http_request: Request = None):
     """资讯雷达：12 赛道公开 RSS 资讯（读缓存，无缓存返回赛道骨架）。"""
     try:
-        return {"data": newsradar.get_radar(force=False)}
+        return _localized({"data": newsradar.get_radar(force=False)}, http_request, "radar")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"资讯雷达异常：{e}") from e
+        raise LocalizedHTTPException(502, f"资讯雷达异常：{e}", 'The news radar is temporarily unavailable.') from e
 
 
 @app.post("/api/radar/refresh")
@@ -822,11 +898,11 @@ def radar_refresh():
     try:
         return {"data": newsradar.fetch_radar()}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"资讯雷达刷新失败：{e}") from e
+        raise LocalizedHTTPException(502, f"资讯雷达刷新失败：{e}", 'The news radar could not be refreshed.') from e
 
 
 @app.get("/api/finance/news/overview")
-def financial_news_overview(compact: bool = Query(False)):
+def financial_news_overview(compact: bool = Query(False), http_request: Request = None):
     """紧要快讯、热门事件与来源状态；只读取后台缓存。"""
     overview = financial_news_service.overview()
     if compact:
@@ -834,7 +910,7 @@ def financial_news_overview(compact: bool = Query(False)):
         # complete response available to existing API callers, but avoid
         # transferring thousands of reports on every page poll.
         overview = {key: value for key, value in overview.items() if key != "feed"}
-    return {"data": overview}
+    return _localized({"data": overview}, http_request, "financial-news")
 
 
 @app.post("/api/finance/news/refresh")
@@ -843,20 +919,20 @@ def financial_news_refresh():
     try:
         return {"data": financial_news_service.request_refresh()}
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"金融资讯刷新失败：{exc}") from exc
+        raise LocalizedHTTPException(502, f"金融资讯刷新失败：{exc}", 'Financial news could not be refreshed.') from exc
 
 
 @app.get("/api/finance/news/feed")
-def financial_news_feed(category: str = Query("all"), source: str = Query(""), limit: int = Query(60, ge=1, le=200)):
-    return {"data": financial_news_service.feed(category=category, source=source, limit=limit)}
+def financial_news_feed(category: str = Query("all"), source: str = Query(""), limit: int = Query(60, ge=1, le=200), http_request: Request = None):
+    return _localized({"data": financial_news_service.feed(category=category, source=source, limit=limit)}, http_request, "financial-news")
 
 
 @app.get("/api/finance/news/events/{event_id}")
-def financial_news_event(event_id: str):
+def financial_news_event(event_id: str, http_request: Request = None):
     event = financial_news_service.event(event_id)
     if not event:
-        raise HTTPException(404, "金融资讯事件不存在或缓存已更新")
-    return {"data": event}
+        raise LocalizedHTTPException(404, "金融资讯事件不存在或缓存已更新", 'This news event was not found or is no longer in the cache.')
+    return _localized({"data": event}, http_request, "financial-news")
 
 
 @app.get("/api/finance/news/status")
@@ -865,13 +941,13 @@ def financial_news_status():
 
 
 @app.get("/api/finance/news/calendar")
-def financial_news_calendar():
+def financial_news_calendar(http_request: Request = None):
     """Official future events: cache-only read, filtered to the next fourteen days."""
-    return {"data": financial_news_service.calendar.overview()}
+    return _localized({"data": financial_news_service.calendar.overview()}, http_request, "financial-news")
 
 
 @app.post("/api/finance/news/calendar/refresh")
-def financial_news_calendar_refresh():
+def financial_news_calendar_refresh(http_request: Request = None):
     """Immediately refresh public official calendars with a shared cooldown."""
     global _calendar_refresh_last_attempt
     with _calendar_refresh_lock:
@@ -879,68 +955,68 @@ def financial_news_calendar_refresh():
         if _calendar_refresh_last_attempt is not None:
             remaining = _CALENDAR_REFRESH_COOLDOWN_SECONDS - (now - _calendar_refresh_last_attempt)
             if remaining > 0:
-                return {"data": {"calendar": financial_news_service.calendar.overview(), "outcome": "cooldown", "retryAfter": max(1, int(remaining + 0.999))}}
+                return _localized({"data": {"calendar": financial_news_service.calendar.overview(), "outcome": "cooldown", "retryAfter": max(1, int(remaining + 0.999))}}, http_request, "financial-news")
         data = financial_news_service.calendar.refresh(blocking=True)
         _calendar_refresh_last_attempt = _calendar_refresh_clock()
-        return {"data": {"calendar": data, "outcome": "partial" if data.get("partial") else "updated", "retryAfter": 0}}
+        return _localized({"data": {"calendar": data, "outcome": "partial" if data.get("partial") else "updated", "retryAfter": 0}}, http_request, "financial-news")
 
 
 @app.post("/api/finance/news/following")
-def financial_news_following(request: FinancialNewsFollowingReq):
-    return {"data": financial_news_service.following(request.codes, page=request.page, page_size=request.pageSize)}
+def financial_news_following(request: FinancialNewsFollowingReq, http_request: Request = None):
+    return _localized({"data": financial_news_service.following(request.codes, page=request.page, page_size=request.pageSize)}, http_request, "financial-news")
 
 
 @app.get("/api/finance/daily/editions")
-def financial_daily_editions(limit: int = Query(60, ge=1, le=120)):
-    return {"data": financial_daily_service.list_editions(limit=limit)}
+def financial_daily_editions(limit: int = Query(60, ge=1, le=120), http_request: Request = None):
+    return _localized({"data": financial_daily_service.list_editions(limit=limit)}, http_request, "financial-daily")
 
 
 @app.get("/api/finance/daily/latest")
-def financial_daily_latest(edition: str | None = Query(None)):
+def financial_daily_latest(edition: str | None = Query(None), http_request: Request = None):
     edition_type = edition if edition in {"morning", "evening"} else None
-    return {"data": financial_daily_service.latest_edition(edition_type=edition_type)}
+    return _localized({"data": financial_daily_service.latest_edition(edition_type=edition_type)}, http_request, "financial-daily")
 
 
 @app.get("/api/finance/daily/{edition_key}")
-def financial_daily_edition(edition_key: str):
+def financial_daily_edition(edition_key: str, http_request: Request = None):
     item = financial_daily_service.get_edition(edition_key)
     if not item:
-        raise HTTPException(404, "该期金融日报暂未生成")
-    return {"data": item}
+        raise LocalizedHTTPException(404, "该期金融日报暂未生成", 'This edition of the financial daily briefing is not available yet.')
+    return _localized({"data": item}, http_request, "financial-daily")
 
 
 @app.post("/api/finance/daily/refresh")
-def financial_daily_refresh(edition: str | None = Query(None)):
+def financial_daily_refresh(edition: str | None = Query(None), http_request: Request = None):
     edition_type = edition if edition in {"morning", "evening"} else None
     try:
-        return {"data": financial_daily_service.request_refresh(edition_type=edition_type)}
+        return _localized({"data": financial_daily_service.request_refresh(edition_type=edition_type)}, http_request, "financial-daily")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"金融日报刷新失败：{exc}") from exc
+        raise LocalizedHTTPException(502, f"金融日报刷新失败：{exc}", 'The financial daily briefing could not be refreshed.') from exc
 
 
 @app.get("/api/finance/news/reports/{report_key}")
-def financial_news_report_detail(report_key: str):
+def financial_news_report_detail(report_key: str, http_request: Request = None):
     detail = financial_daily_service.get_report_detail(report_key)
     if not detail:
-        raise HTTPException(404, "该金融资讯报道不存在或已过期")
-    return {"data": detail}
+        raise LocalizedHTTPException(404, "该金融资讯报道不存在或已过期", 'This financial news report was not found or has expired.')
+    return _localized({"data": detail}, http_request, "financial-news")
 
 
 @app.get("/api/finance/news/tracked-events/{story_id}")
-def financial_news_tracked_event(story_id: str):
+def financial_news_tracked_event(story_id: str, http_request: Request = None):
     event = financial_daily_service.get_tracked_event(story_id)
     if not event:
-        raise HTTPException(404, "该金融事件脉络不存在或已超出追踪周期")
-    return {"data": event}
+        raise LocalizedHTTPException(404, "该金融事件脉络不存在或已超出追踪周期", 'This tracked event was not found or is outside the tracking period.')
+    return _localized({"data": event}, http_request, "financial-news")
 
 
 @app.get("/api/signals/gpu-rent")
-def signals_gpu_rent():
+def signals_gpu_rent(http_request: Request = None):
     """GPU 租金信号（算力温度计）：读缓存，无缓存返回结构骨架。"""
     try:
-        return {"data": signals.get_gpu_rent(force=False)}
+        return _localized({"data": signals.get_gpu_rent(force=False)}, http_request, "signals")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"GPU 租金信号异常：{e}") from e
+        raise LocalizedHTTPException(502, f"GPU 租金信号异常：{e}", 'The GPU rental signal is temporarily unavailable.') from e
 
 
 @app.post("/api/signals/gpu-rent/refresh")
@@ -949,70 +1025,84 @@ def signals_gpu_rent_refresh():
     try:
         return {"data": signals.fetch_gpu_rent()}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"GPU 租金信号刷新失败：{e}") from e
+        raise LocalizedHTTPException(502, f"GPU 租金信号刷新失败：{e}", 'The GPU rental signal could not be refreshed.') from e
 
 
 @app.get("/api/market/overview")
-def market_overview():
+def market_overview(http_request: Request = None):
     """市场情绪 + 板块资金流（板块/大盘级，全站共享缓存 5 分钟）。"""
     try:
-        return {"data": market.get_overview()}
+        return _localized({"data": market.get_overview()}, http_request, "market")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"市场总览异常：{e}") from e
+        raise LocalizedHTTPException(502, f"市场总览异常：{e}", 'The market overview is temporarily unavailable.') from e
 
 
 @app.get("/api/market/review")
-def market_review_endpoint(refresh: bool = False):
+def market_review_endpoint(refresh: bool = False, http_request: Request = None):
     """统一每日市场复盘快照；组件缺失通过 partial/stale 字段表达。"""
     try:
-        return market_review_service.get_review(refresh=True) if refresh else market_review_service.get_review()
+        review = market_review_service.get_review(refresh=True) if refresh else market_review_service.get_review()
+        if i18n_translate.resolve_lang(http_request) != "en":
+            return review
+        english_review = dict(review)
+        brief = english_review.pop("briefEn", None)
+        if not brief and review.get("final"):
+            try:
+                brief = market_review_brief_service.generate(review, lang="en")
+            except OSError:
+                # A failed cache write should not hide objective market data.
+                brief = {"text": "", "status": "unavailable", "generatedAt": None, "promptVersion": market_review.PROMPT_VERSION}
+        english_review["brief"] = brief or {
+            "text": "", "status": "missing", "generatedAt": None, "promptVersion": market_review.PROMPT_VERSION,
+        }
+        return i18n_translate.translate_payload(english_review, domain="market", skip_keys={"brief"})
     except Exception as e:  # noqa: BLE001 - the service normally degrades per component
-        raise HTTPException(502, f"市场复盘快照异常：{e}") from e
+        raise LocalizedHTTPException(502, f"市场复盘快照异常：{e}", 'The market review is temporarily unavailable.') from e
 
 
 @app.get("/api/market/emotion")
-def market_emotion():
+def market_emotion(http_request: Request = None):
     """短线情绪：连板梯队 / 最高连板 / 炸板率 / 封板率 / 晋级率 / 涨跌停家数。
 
     含连板梯队个股清单（code/name/连板数等）——2026-07-05 起如实展示客观公开榜单（东财同款），
     只呈现事实，不附推荐/评分/预测/买卖时机。全站共享缓存 5 分钟。
     """
     try:
-        return {"data": market.get_short_term_emotion()}
+        return _localized({"data": market.get_short_term_emotion()}, http_request, "market")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"短线情绪异常：{e}") from e
+        raise LocalizedHTTPException(502, f"短线情绪异常：{e}", 'Short-term market sentiment data is temporarily unavailable.') from e
 
 
 @app.get("/api/market/turnover-top")
-def market_turnover_top():
+def market_turnover_top(http_request: Request = None):
     """全市场成交额榜 Top20（客观公开榜单数据，非推荐/非预测/不评分）。全站共享缓存 5 分钟。"""
     try:
-        return {"data": market.get_turnover_top()}
+        return _localized({"data": market.get_turnover_top()}, http_request, "market")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"成交额榜异常：{e}") from e
+        raise LocalizedHTTPException(502, f"成交额榜异常：{e}", 'The turnover rankings are temporarily unavailable.') from e
 
 
 @app.get("/api/global/indices")
-def global_indices():
+def global_indices(http_request: Request = None):
     """全球指数快照（道指 / 标普500 / 纳斯达克 / 恒生 / 恒生科技）—— A 股看隔夜外围脸色。缓存 5 分钟。"""
     try:
-        return {"data": market.get_global_indices_snapshot()}
+        return _localized({"data": market.get_global_indices_snapshot()}, http_request, "market")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"全球指数异常：{e}") from e
+        raise LocalizedHTTPException(502, f"全球指数异常：{e}", 'Global index data is temporarily unavailable.') from e
 
 
 @app.get("/api/global/stock")
-def global_stock(symbol: str = Query(..., min_length=1, max_length=16)):
+def global_stock(symbol: str = Query(..., min_length=1, max_length=16), http_request: Request = None):
     """美股 / 港股个股聚合：行情 + 关键财务指标（东财域内源）。symbol 如 AAPL / BABA / 00700。"""
     try:
         data = gstock.us_hk_stock(symbol.strip())
         if not data:
-            raise HTTPException(404, f"未找到美股/港股代码「{symbol}」")
-        return {"data": data}
+            raise LocalizedHTTPException(404, f"未找到美股/港股代码「{symbol}」", 'The US or Hong Kong stock symbol was not found.')
+        return _localized({"data": data}, http_request, "stock")
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"美港股查询异常：{e}") from e
+        raise LocalizedHTTPException(502, f"美港股查询异常：{e}", 'US and Hong Kong stock data is temporarily unavailable.') from e
 
 
 @app.get("/api/global/hk/cashflow")
@@ -1021,52 +1111,52 @@ def global_hk_cashflow(symbol: str = Query(..., min_length=1, max_length=16)):
     try:
         data = gstock.hk_cashflow(symbol.strip())
         if not data:
-            raise HTTPException(404, f"未找到港股「{symbol}」的现金流数据（仅港股支持）")
+            raise LocalizedHTTPException(404, f"未找到港股「{symbol}」的现金流数据（仅港股支持）", 'No cash flow data was found for this Hong Kong stock.')
         return {"data": data}
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"港股现金流查询异常：{e}") from e
+        raise LocalizedHTTPException(502, f"港股现金流查询异常：{e}", 'Hong Kong cash flow data is temporarily unavailable.') from e
 
 
 @app.get("/api/indices")
-def indices():
+def indices(http_request: Request = None):
     """A股大盘指数实时行情（上证/深证成指/创业板指/沪深300）。仅标准库。"""
     try:
-        return {"data": astock.index_quote()}
+        return _localized({"data": astock.index_quote()}, http_request, "market")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"指数行情异常：{e}") from e
+        raise LocalizedHTTPException(502, f"指数行情异常：{e}", 'Index quotes are temporarily unavailable.') from e
 
 
 @app.get("/api/quote")
-def quote(codes: str = Query(..., description="逗号分隔的 6 位代码")):
+def quote(codes: str = Query(..., description="逗号分隔的 6 位代码"), http_request: Request = None):
     """实时行情：现价/涨跌/PE/PB/市值/换手/涨跌停。仅标准库，永远可用。"""
     lst = [c.strip() for c in codes.split(",") if c.strip()]
     if not lst or any(not c.isdigit() or len(c) != 6 for c in lst):
-        raise HTTPException(400, "codes 必须是逗号分隔的 6 位数字")
+        raise LocalizedHTTPException(400, "codes 必须是逗号分隔的 6 位数字", 'codes must be a comma-separated list of six-digit stock codes.')
     try:
-        return {"data": astock.tencent_quote(lst)}
+        return _localized({"data": astock.tencent_quote(lst)}, http_request, "stock")
     except Exception as e:  # noqa: BLE001 — 边界统一兜底
-        raise HTTPException(502, f"行情源异常：{e}") from e
+        raise LocalizedHTTPException(502, f"行情源异常：{e}", 'Market quotes are temporarily unavailable.') from e
 
 
 @app.get("/api/stock/search")
-def stock_search(q: str = Query("", max_length=40), limit: int = Query(20, ge=1, le=50)):
+def stock_search(q: str = Query("", max_length=40), limit: int = Query(20, ge=1, le=50), http_request: Request = None):
     """A 股代码/名称搜索，返回可进入详情页的候选标的。"""
     query = q.strip()
     if not query:
-        raise HTTPException(400, "搜索内容不能为空")
+        raise LocalizedHTTPException(400, "搜索内容不能为空", 'Enter a stock name or code to search.')
     try:
         rows = astock.search_a_stocks(query, limit=limit)
         seen: set[str] = set()
         unique = [row for row in rows if row.get("code") and not (row["code"] in seen or seen.add(row["code"]))]
-        return {"data": unique[:limit]}
+        return _localized({"data": unique[:limit]}, http_request, "stock")
     except astock.StockUniverseWarming as e:
-        raise HTTPException(503, str(e), headers={"Retry-After": "1"}) from e
+        raise LocalizedHTTPException(503, str(e), 'Stock search is initializing. Please try again shortly.', headers={"Retry-After": "1"}) from e
     except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        raise LocalizedHTTPException(501, str(e), 'A required stock search data provider is unavailable.') from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"股票搜索暂时不可用：{e}") from e
+        raise LocalizedHTTPException(502, f"股票搜索暂时不可用：{e}", 'Stock search is temporarily unavailable.') from e
 
 
 import time as _time
@@ -1085,108 +1175,110 @@ def valuation_percentile(code: str = Query(...)):
         _PCT_CACHE[code] = (_time.time(), data)
         return {"data": data}
     except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        raise LocalizedHTTPException(501, str(e), 'A required valuation data provider is unavailable.') from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"估值分位异常：{e}") from e
+        raise LocalizedHTTPException(502, f"估值分位异常：{e}", 'Historical valuation percentiles are temporarily unavailable.') from e
 
 
 _ANN_CACHE: dict = {}
 
 
 @app.get("/api/announcements")
-def announcements(code: str = Query(...)):
+def announcements(code: str = Query(...), http_request: Request = None):
     """个股近期公告（东财，仅 requests）。缓存 15 分钟/代码。"""
     code = _validate(code)
     hit = _ANN_CACHE.get(code)
     if hit and _time.time() - hit[0] < 900:
-        return {"data": hit[1]}
+        return _localized({"data": hit[1]}, http_request, "stock")
     try:
         data = astock.announcements(code)
         _ANN_CACHE[code] = (_time.time(), data)
-        return {"data": data}
+        return _localized({"data": data}, http_request, "stock")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"公告源异常：{e}") from e
+        raise LocalizedHTTPException(502, f"公告源异常：{e}", 'The disclosures feed is temporarily unavailable.') from e
 
 
 _FIN_CACHE: dict = {}
 
 
 @app.get("/api/financials")
-def financials(code: str = Query(...)):
+def financials(code: str = Query(...), http_request: Request = None):
     """财务关键指标（同花顺财务摘要，最新报告期）。缓存 30 分钟/代码。"""
     code = _validate(code)
     hit = _FIN_CACHE.get(code)
     if hit and _time.time() - hit[0] < 1800:
-        return {"data": hit[1]}
+        return _localized({"data": hit[1]}, http_request, "stock")
     try:
         data = astock.financials(code)
         _FIN_CACHE[code] = (_time.time(), data)
-        return {"data": data}
+        return _localized({"data": data}, http_request, "stock")
     except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        raise LocalizedHTTPException(501, str(e), 'A required financial data provider is unavailable.') from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"财务摘要异常：{e}") from e
+        raise LocalizedHTTPException(502, f"财务摘要异常：{e}", 'The financial summary is temporarily unavailable.') from e
 
 
 @app.get("/api/valuation")
-def valuation(code: str = Query(...)):
+def valuation(code: str = Query(...), http_request: Request = None):
     """完整估值：行情 + 一致预期 + 前向PE/PEG/消化年数。"""
     code = _validate(code)
     try:
-        return {"data": astock.full_valuation(code)}
+        return _localized({"data": astock.full_valuation(code)}, http_request, "stock")
     except ValueError as e:
-        raise HTTPException(404, str(e)) from e
+        raise LocalizedHTTPException(404, str(e), 'Valuation data was not found for this stock.') from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"估值计算异常：{e}") from e
+        raise LocalizedHTTPException(502, f"估值计算异常：{e}", 'Valuation data is temporarily unavailable.') from e
 
 
 @app.get("/api/reports")
-def reports(code: str = Query(...), pages: int = Query(2, ge=1, le=5)):
+def reports(code: str = Query(...), pages: int = Query(2, ge=1, le=5), http_request: Request = None):
     """个股研报列表（东财，含 PDF 链接）。仅需 requests。"""
     code = _validate(code)
     try:
         rows = astock.eastmoney_reports(code, max_pages=pages)
+        if i18n_translate.resolve_lang(http_request) == "en":
+            rows = [dict(row) for row in rows]
         for r in rows:
             r["pdfUrl"] = astock.pdf_url(r.get("infoCode", "")) if r.get("infoCode") else None
-        return {"data": rows}
+        return _localized({"data": rows}, http_request, "stock")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"研报源异常：{e}") from e
+        raise LocalizedHTTPException(502, f"研报源异常：{e}", 'The research reports feed is temporarily unavailable.') from e
 
 
 @app.get("/api/news")
-def news(code: str = Query(...), limit: int = Query(20, ge=1, le=50)):
+def news(code: str = Query(...), limit: int = Query(20, ge=1, le=50), http_request: Request = None):
     """个股新闻（东财，需 akshare）。"""
     code = _validate(code)
     try:
-        return {"data": astock.stock_news(code, limit=limit)}
+        return _localized({"data": astock.stock_news(code, limit=limit)}, http_request, "stock")
     except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        raise LocalizedHTTPException(501, str(e), 'A required stock news provider is unavailable.') from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"新闻源异常：{e}") from e
+        raise LocalizedHTTPException(502, f"新闻源异常：{e}", 'The stock news feed is temporarily unavailable.') from e
 
 
 @app.get("/api/info")
-def info(code: str = Query(...)):
+def info(code: str = Query(...), http_request: Request = None):
     """标准化公司资料：巨潮主源、东财备用、真实行情部分降级。"""
     code = _validate(code)
     try:
-        return {"data": company_profile.get_company_profile(code)}
+        return _localized({"data": company_profile.get_company_profile(code)}, http_request, "stock")
     except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        raise LocalizedHTTPException(501, str(e), 'A required company data provider is unavailable.') from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"基本面源异常：{e}") from e
+        raise LocalizedHTTPException(502, f"基本面源异常：{e}", 'Company fundamentals are temporarily unavailable.') from e
 
 
 @app.get("/api/disclosure")
-def disclosure(code: str = Query(...)):
+def disclosure(code: str = Query(...), http_request: Request = None):
     """巨潮公告列表（需 akshare）。"""
     code = _validate(code)
     try:
-        return {"data": astock.disclosure(code)}
+        return _localized({"data": astock.disclosure(code)}, http_request, "stock")
     except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        raise LocalizedHTTPException(501, str(e), 'A required disclosures provider is unavailable.') from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"公告源异常：{e}") from e
+        raise LocalizedHTTPException(502, f"公告源异常：{e}", 'The disclosures feed is temporarily unavailable.') from e
 
 
 @app.get("/api/kline")
@@ -1196,9 +1288,9 @@ def kline(code: str = Query(...), category: int = Query(4), offset: int = Query(
     try:
         return {"data": astock.kline(code, category=category, offset=offset)}
     except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        raise LocalizedHTTPException(501, str(e), 'A required chart data provider is unavailable.') from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"K线源异常：{e}") from e
+        raise LocalizedHTTPException(502, f"K线源异常：{e}", 'Candlestick data is temporarily unavailable.') from e
 
 
 @app.get("/api/market/chart")
@@ -1209,18 +1301,19 @@ def market_chart_endpoint(
     adjust: str = Query("qfq"),
     scope: str = Query("recent"),
     refresh: bool = Query(False),
+    http_request: Request = None,
 ):
     """股票 / 指数详情页统一 OHLCV 图表接口。"""
     try:
         if scope == "recent":
-            return market_chart.get_chart(asset, code, period, adjust, force=refresh)
-        return market_chart.get_chart(asset, code, period, adjust, scope=scope, force=refresh)
+            return _localized(market_chart.get_chart(asset, code, period, adjust, force=refresh), http_request, "market")
+        return _localized(market_chart.get_chart(asset, code, period, adjust, scope=scope, force=refresh), http_request, "market")
     except market_chart.ChartUnavailable as e:
-        raise HTTPException(503, f"行情暂不可用，请稍后重试：{e}") from e
+        raise LocalizedHTTPException(503, f"行情暂不可用，请稍后重试：{e}", 'Chart data is temporarily unavailable. Please try again.') from e
     except ValueError as e:
-        raise HTTPException(400, str(e)) from e
+        raise LocalizedHTTPException(400, str(e), english_message(str(e), "Invalid chart parameters.")) from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"行情源异常：{e}") from e
+        raise LocalizedHTTPException(502, f"行情源异常：{e}", 'Chart data could not be loaded.') from e
 
 
 @app.get("/api/finance")
@@ -1230,9 +1323,9 @@ def finance(code: str = Query(...)):
     try:
         return {"data": astock.finance(code)}
     except astock.DependencyMissing as e:
-        raise HTTPException(501, str(e)) from e
+        raise LocalizedHTTPException(501, str(e), 'A required financial data provider is unavailable.') from e
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"财务源异常：{e}") from e
+        raise LocalizedHTTPException(502, f"财务源异常：{e}", 'The financial data feed is temporarily unavailable.') from e
 
 
 # ---------------------------------------------------------------------------
@@ -1260,7 +1353,7 @@ def margin(code: str = Query(...)):
     try:
         return {"data": _cached("margin", code, 1800, lambda: astock.margin_trading(code))}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"融资融券异常：{e}") from e
+        raise LocalizedHTTPException(502, f"融资融券异常：{e}", 'Margin financing data is temporarily unavailable.') from e
 
 
 @app.get("/api/block-trade")
@@ -1270,7 +1363,7 @@ def block_trade(code: str = Query(...)):
     try:
         return {"data": _cached("block", code, 1800, lambda: astock.block_trade(code))}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"大宗交易异常：{e}") from e
+        raise LocalizedHTTPException(502, f"大宗交易异常：{e}", 'Block trade data is temporarily unavailable.') from e
 
 
 @app.get("/api/holders")
@@ -1280,7 +1373,7 @@ def holders(code: str = Query(...)):
     try:
         return {"data": _cached("holders", code, 1800, lambda: astock.holder_num_change(code))}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"股东户数异常：{e}") from e
+        raise LocalizedHTTPException(502, f"股东户数异常：{e}", 'Shareholder counts are temporarily unavailable.') from e
 
 
 @app.get("/api/dividend")
@@ -1290,7 +1383,7 @@ def dividend(code: str = Query(...)):
     try:
         return {"data": _cached("dividend", code, 1800, lambda: astock.dividend_history(code))}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"分红送转异常：{e}") from e
+        raise LocalizedHTTPException(502, f"分红送转异常：{e}", 'Dividend history is temporarily unavailable.') from e
 
 
 @app.get("/api/fund-flow")
@@ -1301,7 +1394,7 @@ def fund_flow(code: str = Query(...)):
     try:
         return {"data": _cached("fundflow", code, 900, lambda: astock.stock_fund_flow_120d(code))}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"资金流异常：{e}") from e
+        raise LocalizedHTTPException(502, f"资金流异常：{e}", 'Capital flow data is temporarily unavailable.') from e
 
 
 @app.get("/api/dragon-tiger")
@@ -1311,7 +1404,7 @@ def dragon_tiger(code: str = Query(...)):
     try:
         return {"data": _cached("dt", code, 1800, lambda: astock.dragon_tiger_board(code))}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"龙虎榜异常：{e}") from e
+        raise LocalizedHTTPException(502, f"龙虎榜异常：{e}", 'The trading activity rankings are temporarily unavailable.') from e
 
 
 @app.get("/api/lockup")
@@ -1321,52 +1414,52 @@ def lockup(code: str = Query(...)):
     try:
         return {"data": _cached("lockup", code, 1800, lambda: astock.lockup_expiry(code))}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"解禁日历异常：{e}") from e
+        raise LocalizedHTTPException(502, f"解禁日历异常：{e}", 'The lockup expiration calendar is temporarily unavailable.') from e
 
 
 @app.get("/api/blocks")
-def blocks(code: str = Query(...)):
+def blocks(code: str = Query(...), http_request: Request = None):
     """个股所属板块/概念归属（东财 slist）。缓存 30 分钟。"""
     code = _validate(code)
     try:
-        return {"data": _cached("blocks", code, 1800, lambda: astock.concept_blocks(code))}
+        return _localized({"data": _cached("blocks", code, 1800, lambda: astock.concept_blocks(code))}, http_request, "stock")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"板块归属异常：{e}") from e
+        raise LocalizedHTTPException(502, f"板块归属异常：{e}", 'Sector membership data is temporarily unavailable.') from e
 
 
 @app.get("/api/hot-concepts")
-def hot_concepts(code: str = Query(...)):
+def hot_concepts(code: str = Query(...), http_request: Request = None):
     """个股当下被市场归到哪些概念在炒（东财热门概念命中）。缓存 15 分钟。"""
     code = _validate(code)
     try:
-        return {"data": _cached("hotcon", code, 900, lambda: astock.hot_concepts(code))}
+        return _localized({"data": _cached("hotcon", code, 900, lambda: astock.hot_concepts(code))}, http_request, "stock")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"热门概念异常：{e}") from e
+        raise LocalizedHTTPException(502, f"热门概念异常：{e}", 'Trending stock themes are temporarily unavailable.') from e
 
 
 @app.get("/api/investor-qa")
-def investor_qa(code: str = Query(...)):
+def investor_qa(code: str = Query(...), http_request: Request = None):
     """互动易问答（巨潮）：投资者提问 + 公司回复。缓存 15 分钟。"""
     code = _validate(code)
     try:
-        return {"data": _cached("irm", code, 900, lambda: astock.investor_qa(code))}
+        return _localized({"data": _cached("irm", code, 900, lambda: astock.investor_qa(code))}, http_request, "stock")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"互动易异常：{e}") from e
+        raise LocalizedHTTPException(502, f"互动易异常：{e}", 'Investor Q&A is temporarily unavailable.') from e
 
 
 @app.get("/api/industry")
-def industry(top: int = Query(20, ge=5, le=50)):
+def industry(top: int = Query(20, ge=5, le=50), http_request: Request = None):
     """全行业涨跌幅排名（东财行业板块，板块级、零个股名单）。缓存 5 分钟。"""
     key = ("industry", str(top))
     hit = _DC_CACHE.get(key)
     if hit and _time.time() - hit[0] < 300:
-        return {"data": hit[1]}
+        return _localized({"data": hit[1]}, http_request, "market")
     try:
         data = astock.industry_comparison(top_n=top)
         _DC_CACHE[key] = (_time.time(), data)
-        return {"data": data}
+        return _localized({"data": data}, http_request, "market")
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"行业排名异常：{e}") from e
+        raise LocalizedHTTPException(502, f"行业排名异常：{e}", 'The industry rankings are temporarily unavailable.') from e
 
 
 # Same-origin production serving. The database/cache directories are outside
@@ -1376,9 +1469,10 @@ if _FRONTEND_DIST.is_dir():
     app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
 
     @app.get("/{frontend_path:path}")
-    def frontend_fallback(frontend_path: str):
+    def frontend_fallback(frontend_path: str, request: Request = None):
         if frontend_path == "api" or frontend_path.startswith(("api/", "data/", "backend/", ".")):
-            return JSONResponse({"detail": "接口不存在"}, status_code=404)
+            detail = "Endpoint not found." if request_lang(request) == "en" else "接口不存在"
+            return JSONResponse({"detail": detail}, status_code=404)
         candidate = (_FRONTEND_DIST / frontend_path).resolve()
         if _FRONTEND_DIST not in candidate.parents and candidate != _FRONTEND_DIST:
             return JSONResponse({"detail": "Not found"}, status_code=404)

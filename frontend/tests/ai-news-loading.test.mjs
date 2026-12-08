@@ -43,6 +43,7 @@ function mount(fetch, createRefresher = () => ({ refresh: async () => {}, isRefr
         removeRssSourcesById: (sources, ids) => sources.filter((source) => !ids.includes(source.id)),
       };
       if (name === "@/lib/rssRefresh") return { createRssRefresher: createRefresher };
+      if (name === "@/lib/i18n") return { useI18n: () => ({ lang: "zh", isEn: false, setLang: () => {}, toggleLang: () => {}, t: (zh) => zh }) };
       return new Proxy({}, { get: (_target, key) => key });
     },
   });

@@ -3,14 +3,18 @@ import { AlertCircle, RefreshCw } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { EChart, type DataZoomEvent } from "@/components/ui/EChart";
 import { api, type ChartPeriod, type MarketChart as MarketChartData } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import {
   mergeHistoryPoints, restoreZoomWindow, shouldLoadFullHistory, visibleWindowTimes,
 } from "@/lib/marketChartHistory";
 import { cn } from "@/lib/utils";
 
-const periods: { key: ChartPeriod; label: string }[] = [
-  { key: "intraday", label: "分时" }, { key: "five_day", label: "五日" },
-  { key: "daily", label: "日K" }, { key: "weekly", label: "周K" }, { key: "monthly", label: "月K" },
+const periods: { key: ChartPeriod; label: string; labelEn: string }[] = [
+  { key: "intraday", label: "分时", labelEn: "Intraday" },
+  { key: "five_day", label: "五日", labelEn: "5D" },
+  { key: "daily", label: "日K", labelEn: "Daily" },
+  { key: "weekly", label: "周K", labelEn: "Weekly" },
+  { key: "monthly", label: "月K", labelEn: "Monthly" },
 ];
 const red = "#ef4444";
 const green = "#22c55e";
@@ -31,17 +35,17 @@ function movingAverage(values: number[], size: number) {
 
 type ZoomWindow = { startValue: number; endValue: number };
 
-function chartOption(data: MarketChartData, zoomWindow?: ZoomWindow) {
+function chartOption(data: MarketChartData, zoomWindow?: ZoomWindow, isEn = false) {
   const points = data.points;
   const labels = points.map((point) => data.period === "intraday" || data.period === "five_day" ? point.time.slice(5, 16) : point.time.slice(5, 10));
   if (data.period === "intraday" || data.period === "five_day") {
     const averages = points.map((point) => point.average);
     const validAverages = averages.filter((value) => Number.isFinite(value));
     const series: Array<Record<string, unknown>> = [
-      { name: "现价", type: "line", data: points.map((point) => point.close), smooth: true, showSymbol: false, lineStyle: { color: red, width: 2 }, itemStyle: { color: red } },
+      { name: isEn ? "Price" : "现价", type: "line", data: points.map((point) => point.close), smooth: true, showSymbol: false, lineStyle: { color: red, width: 2 }, itemStyle: { color: red } },
     ];
     if (data.asset === "stock" && validAverages.length > 0) {
-      series.push({ name: "均价", type: "line", data: averages, smooth: true, showSymbol: false, lineStyle: { color: "#f59e0b", type: "dashed" } });
+      series.push({ name: isEn ? "Avg" : "均价", type: "line", data: averages, smooth: true, showSymbol: false, lineStyle: { color: "#f59e0b", type: "dashed" } });
     }
     return {
       animation: false,
@@ -65,7 +69,9 @@ function chartOption(data: MarketChartData, zoomWindow?: ZoomWindow) {
         const index = params[0]?.dataIndex ?? 0;
         const point = points[index];
         if (!point) return "";
-        return `${point.time}<br/>开 ${point.open.toFixed(2)}　高 ${point.high.toFixed(2)}　低 ${point.low.toFixed(2)}　收 ${point.close.toFixed(2)}<br/>量 ${point.volume.toLocaleString()}　额 ${point.amount.toLocaleString()}`;
+        return isEn
+          ? `${point.time}<br/>O ${point.open.toFixed(2)}  H ${point.high.toFixed(2)}  L ${point.low.toFixed(2)}  C ${point.close.toFixed(2)}<br/>Vol ${point.volume.toLocaleString("en-US")}  Amt ${point.amount.toLocaleString("en-US")}`
+          : `${point.time}<br/>开 ${point.open.toFixed(2)}　高 ${point.high.toFixed(2)}　低 ${point.low.toFixed(2)}　收 ${point.close.toFixed(2)}<br/>量 ${point.volume.toLocaleString()}　额 ${point.amount.toLocaleString()}`;
       },
     },
     xAxis: [
@@ -78,12 +84,12 @@ function chartOption(data: MarketChartData, zoomWindow?: ZoomWindow) {
     ],
     dataZoom: [{ type: "inside", xAxisIndex: [0, 1], ...initialWindow }, { type: "slider", xAxisIndex: [0, 1], ...initialWindow, height: 16, bottom: 2, borderColor: "#334155" }],
     series: [
-      { name: "K线", type: "candlestick", data: candles, itemStyle: { color: red, color0: green, borderColor: red, borderColor0: green } },
+      { name: isEn ? "Candles" : "K线", type: "candlestick", data: candles, itemStyle: { color: red, color0: green, borderColor: red, borderColor0: green } },
       { name: "MA5", type: "line", data: movingAverage(closes, 5), showSymbol: false, lineStyle: { color: "#f59e0b", width: 1.2 } },
       { name: "MA10", type: "line", data: movingAverage(closes, 10), showSymbol: false, lineStyle: { color: "#38bdf8", width: 1.2 } },
       { name: "MA20", type: "line", data: movingAverage(closes, 20), showSymbol: false, lineStyle: { color: "#a78bfa", width: 1.2 } },
       { name: "MA60", type: "line", data: movingAverage(closes, 60), showSymbol: false, lineStyle: { color: "#f472b6", width: 1.2 } },
-      { name: "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: points.map((point) => ({ value: point.volume, itemStyle: { color: point.close >= point.open ? `${red}99` : `${green}99` } })) },
+      { name: isEn ? "Volume" : "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: points.map((point) => ({ value: point.volume, itemStyle: { color: point.close >= point.open ? `${red}99` : `${green}99` } })) },
     ],
   };
 }
@@ -96,6 +102,7 @@ interface Props {
 }
 
 export function MarketChart({ asset, code, defaultPeriod, onData }: Props) {
+  const { lang, isEn, t } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const availablePeriods = asset === "global_index" ? periods.filter((item) => item.key !== "intraday" && item.key !== "five_day") : periods;
   const fromUrl = searchParams.get("period");
@@ -128,7 +135,7 @@ export function MarketChart({ asset, code, defaultPeriod, onData }: Props) {
       if (requestId !== requestIdRef.current) return;
       setData(next); onData?.(next);
     } catch (reason) {
-      if (requestId === requestIdRef.current) setError(reason instanceof Error ? reason.message : "图表数据暂不可用");
+      if (requestId === requestIdRef.current) setError(reason instanceof Error ? reason.message : t("图表数据暂不可用", "Chart data is temporarily unavailable"));
     } finally {
       if (requestId === requestIdRef.current) setLoading(false);
     }
@@ -150,7 +157,7 @@ export function MarketChart({ asset, code, defaultPeriod, onData }: Props) {
       onData?.(next);
     } catch (reason) {
       if (requestId === requestIdRef.current) {
-        setHistoryError(reason instanceof Error ? reason.message : "更早历史暂时不可用");
+        setHistoryError(reason instanceof Error ? reason.message : t("更早历史暂时不可用", "Earlier history is temporarily unavailable"));
       }
     } finally {
       if (requestId === requestIdRef.current) {
@@ -183,7 +190,7 @@ export function MarketChart({ asset, code, defaultPeriod, onData }: Props) {
   useEffect(() => {
     void load(true);
     return () => { requestIdRef.current += 1; historyRequestRef.current = false; };
-  }, [asset, code, period]);
+  }, [asset, code, period, lang]);
   useEffect(() => {
     const next = searchParams.get("period");
     const restored: ChartPeriod = availablePeriods.some((item) => item.key === next) ? (next as ChartPeriod) : fallbackPeriod;
@@ -200,7 +207,7 @@ export function MarketChart({ asset, code, defaultPeriod, onData }: Props) {
     return () => window.clearInterval(timer);
   }, [asset, code, period, visible]);
 
-  const option = useMemo(() => data ? chartOption(data, zoomWindow) : null, [data, zoomWindow]);
+  const option = useMemo(() => data ? chartOption(data, zoomWindow, isEn) : null, [data, zoomWindow, isEn]);
   return <div className="rounded-xl border border-border/60 bg-muted/10 p-3 sm:p-4">
     <div className="flex flex-wrap items-center gap-2">
       <div className="flex min-w-0 flex-1 flex-wrap gap-1 rounded-lg bg-muted/30 p-1">
@@ -209,15 +216,15 @@ export function MarketChart({ asset, code, defaultPeriod, onData }: Props) {
           if (item.key === fallbackPeriod) next.delete("period"); else next.set("period", item.key);
           setSearchParams(next, { replace: true });
           setPeriod(item.key);
-        }} className={cn("rounded-md px-3 py-1.5 text-xs", period === item.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>{item.label}</button>)}
+        }} className={cn("rounded-md px-3 py-1.5 text-xs", period === item.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>{isEn ? item.labelEn : item.label}</button>)}
       </div>
-      <button type="button" onClick={refreshChart} disabled={loading || loadingHistory} aria-busy={loading || loadingHistory} aria-label={loading || loadingHistory ? "正在刷新图表" : "刷新图表"} className="rounded-md p-2 text-muted-foreground hover:text-primary disabled:opacity-50" title="刷新图表"><RefreshCw className={cn("h-4 w-4", (loading || loadingHistory) && "animate-spin")} /></button>
+      <button type="button" onClick={refreshChart} disabled={loading || loadingHistory} aria-busy={loading || loadingHistory} aria-label={loading || loadingHistory ? t("正在刷新图表", "Refreshing chart") : t("刷新图表", "Refresh chart")} className="rounded-md p-2 text-muted-foreground hover:text-primary disabled:opacity-50" title={t("刷新图表", "Refresh chart")}><RefreshCw className={cn("h-4 w-4", (loading || loadingHistory) && "animate-spin")} /></button>
     </div>
-    {data?.stale && <p className="mt-2 text-xs text-warning">当前为最近一次真实行情缓存，可能已过期。</p>}
-    {error && <p className="mt-3 flex items-center gap-1 text-xs text-warning"><AlertCircle className="h-3.5 w-3.5" />{error} · 可点击刷新重试</p>}
-    {historyError && <p className="mt-3 flex items-center gap-1 text-xs text-warning"><AlertCircle className="h-3.5 w-3.5" />更早历史暂时不可用 · 可再次向左拖动重试</p>}
-    {loadingHistory && <p className="mt-2 text-xs text-muted-foreground">正在加载更早历史数据…</p>}
-    {option ? <EChart option={option} height={390} onDataZoom={onZoom} /> : <div className="flex h-[390px] items-center justify-center text-sm text-muted-foreground">{loading ? "图表加载中…" : "暂无图表数据"}</div>}
-    <p className="mt-2 text-[11px] text-muted-foreground/60">来源：{data?.source || "—"} · 更新时间：{data?.fetchedAt ? new Date(data.fetchedAt).toLocaleString("zh-CN") : "—"}{data?.stale ? " · 缓存/过期" : ""}</p>
+    {data?.stale && <p className="mt-2 text-xs text-warning">{t("当前为最近一次真实行情缓存，可能已过期。", "Showing the latest cached market data, which may be stale.")}</p>}
+    {error && <p className="mt-3 flex items-center gap-1 text-xs text-warning"><AlertCircle className="h-3.5 w-3.5" />{error} · {t("可点击刷新重试", "Click refresh to retry")}</p>}
+    {historyError && <p className="mt-3 flex items-center gap-1 text-xs text-warning"><AlertCircle className="h-3.5 w-3.5" />{t("更早历史暂时不可用 · 可再次向左拖动重试", "Earlier history unavailable · Drag left again to retry")}</p>}
+    {loadingHistory && <p className="mt-2 text-xs text-muted-foreground">{t("正在加载更早历史数据…", "Loading earlier history…")}</p>}
+    {option ? <EChart option={option} height={390} onDataZoom={onZoom} /> : <div className="flex h-[390px] items-center justify-center text-sm text-muted-foreground">{loading ? t("图表加载中…", "Loading chart…") : t("暂无图表数据", "No chart data available")}</div>}
+    <p className="mt-2 text-[11px] text-muted-foreground/60">{t("来源：", "Source: ")}{data?.source || "—"} · {t("更新时间：", "Updated: ")}{data?.fetchedAt ? new Date(data.fetchedAt).toLocaleString(isEn ? "en-US" : "zh-CN") : "—"}{data?.stale ? t(" · 缓存/过期", " · Cached/Stale") : ""}</p>
   </div>;
 }

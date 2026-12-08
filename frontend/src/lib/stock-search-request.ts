@@ -12,9 +12,25 @@ interface StockSearchRequestOptions {
   retryDelayMs?: number;
 }
 
+function isEnglishLang(): boolean {
+  if (typeof document !== "undefined" && document.documentElement?.lang?.toLowerCase().startsWith("en")) {
+    return true;
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      const saved = localStorage.getItem("vr-lang")?.trim().toLowerCase();
+      if (saved === "en" || saved?.startsWith("en-")) return true;
+      if (saved === "zh" || saved?.startsWith("zh-")) return false;
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
 export class StockSearchTimeoutError extends Error {
   constructor() {
-    super("股票搜索请求超时");
+    super(isEnglishLang() ? "Stock search request timed out" : "股票搜索请求超时");
     this.name = "StockSearchTimeoutError";
   }
 }

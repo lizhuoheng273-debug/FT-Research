@@ -61,7 +61,7 @@ def _trading_date(value: datetime) -> date:
 
 def snapshot_hash(snapshot: dict[str, Any]) -> str:
     """Hash objective snapshot content while ignoring volatile/cache-only fields."""
-    stable = {key: value for key, value in snapshot.items() if key not in {"brief", "generatedAt", "sources", "refreshing"}}
+    stable = {key: value for key, value in snapshot.items() if key not in {"brief", "briefEn", "generatedAt", "sources", "refreshing"}}
     encoded = json.dumps(stable, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:24]
 
@@ -521,23 +521,27 @@ class MarketReviewService:
     def _path(self, trading_date: date) -> Path:
         return self.cache_dir / f"{trading_date.isoformat()}.json"
 
-    def _load(self, trading_date: date) -> dict[str, Any] | None:
-        path = self._path(trading_date)
+    @staticmethod
+    def _read_review(path: Path, *, include_english: bool = False) -> dict[str, Any] | None:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-            return payload.get("review") if isinstance(payload, dict) else None
+            review = payload.get("review") if isinstance(payload, dict) else None
+            if isinstance(review, dict):
+                if not include_english:
+                    review.pop("briefEn", None)
+                return review
         except (OSError, ValueError):
-            return None
+            pass
+        return None
+
+    def _load(self, trading_date: date) -> dict[str, Any] | None:
+        return self._read_review(self._path(trading_date))
 
     def _load_latest(self) -> dict[str, Any] | None:
         for path in sorted(self.cache_dir.glob("????-??-??.json"), reverse=True):
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                review = payload.get("review") if isinstance(payload, dict) else None
-                if isinstance(review, dict) and self._required_complete(review):
-                    return review
-            except (OSError, ValueError):
-                continue
+            review = self._read_review(path)
+            if review is not None and self._required_complete(review):
+                return review
         return None
 
     def _refresh_in_background(self) -> None:
@@ -563,13 +567,15 @@ class MarketReviewService:
     def _save(self, trading_date: date, review: dict[str, Any]) -> None:
         with REVIEW_FILE_LOCK:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            latest_brief = (self._load(trading_date) or {}).get("brief") or {}
+            path = self._path(trading_date)
+            latest = self._read_review(path, include_english=True) or {}
+            latest_brief = latest.get("brief") or {}
             incoming_brief = review.get("brief") or {}
             if (latest_brief.get("generatedAt") or "") > (incoming_brief.get("generatedAt") or ""):
                 review["brief"] = latest_brief
-            path = self._path(trading_date)
+            persisted = {**review, "briefEn": latest["briefEn"]} if "briefEn" in latest else review
             temp = path.with_suffix(".tmp")
-            temp.write_text(json.dumps({"savedAt": review["generatedAt"], "review": review}, ensure_ascii=False, indent=2), encoding="utf-8")
+            temp.write_text(json.dumps({"savedAt": review["generatedAt"], "review": persisted}, ensure_ascii=False, indent=2), encoding="utf-8")
             temp.replace(path)
 
     @staticmethod

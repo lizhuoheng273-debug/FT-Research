@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from threading import Event, Lock, Thread
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Literal
 
 import chat
 import cli_runtime
@@ -117,6 +118,22 @@ _DOSSIER_SPEC: list[tuple[str, dict, str, bool, bool]] = [
     ("query_news", {}, "近期新闻", True, True),
 ]
 
+_DOSSIER_TITLES_EN = {
+    "实时行情": "Live quote",
+    "估值与一致预期": "Valuation and consensus estimates",
+    "估值历史分位": "Historical valuation percentiles",
+    "最新财报关键指标": "Key metrics from the latest financial statements",
+    "近 60 日价格走势": "60-day price history",
+    "资金流向": "Capital flows",
+    "融资融券": "Margin financing and securities lending",
+    "股东户数": "Shareholder count",
+    "近期公告": "Recent disclosures",
+    "限售解禁": "Lockup expirations",
+    "板块与概念归属": "Sectors and investment themes",
+    "近期研报": "Recent research reports",
+    "近期新闻": "Recent news",
+}
+
 _SECTION_CAP = 1800  # 单个小节注入上限，防止某项数据把整份底稿撑爆
 _PARALLEL_WORKERS = 4
 
@@ -176,7 +193,7 @@ def _fetch_section(spec: tuple[str, dict, str, bool, bool], code: str) -> dict:
     return {"title": title, "tool": name, "data": result, "ok": True}
 
 
-def collect_dossier(code: str, control: DebateControl | None = None):
+def collect_dossier(code: str, control: DebateControl | None = None, lang: Literal["zh", "en"] = "zh"):
     """生成器：逐项 yield 进度事件，跑完 return 完整底稿。
 
     调用方用 `dossier = yield from collect_dossier(code)` 即可边推进度边拿结果——
@@ -186,6 +203,7 @@ def collect_dossier(code: str, control: DebateControl | None = None):
     total = len(_DOSSIER_SPEC)
     par = [s for s in _DOSSIER_SPEC if s[3]]
     seq = [s for s in _DOSSIER_SPEC if not s[3]]
+    labels = _DOSSIER_TITLES_EN if lang == "en" else {}
 
     with ThreadPoolExecutor(max_workers=_PARALLEL_WORKERS) as ex:
         futures = {ex.submit(_fetch_section, s, code): s for s in par}
@@ -200,7 +218,7 @@ def collect_dossier(code: str, control: DebateControl | None = None):
             except Exception as e:  # noqa: BLE001 — 单项失败只记缺口
                 sec = {"title": spec[2], "tool": spec[0], "data": {"error": str(e)}, "ok": False}
             done[sec["title"]] = sec
-            yield {"type": "dossier_progress", "title": sec["title"], "ok": sec["ok"],
+            yield {"type": "dossier_progress", "title": labels.get(sec["title"], sec["title"]), "ok": sec["ok"],
                    "loaded": len(done), "total": total}
 
     for spec in seq:  # 走 em_get 的，保持串行以尊重节流
@@ -211,16 +229,16 @@ def collect_dossier(code: str, control: DebateControl | None = None):
         except Exception as e:  # noqa: BLE001
             sec = {"title": spec[2], "tool": spec[0], "data": {"error": str(e)}, "ok": False}
         done[sec["title"]] = sec
-        yield {"type": "dossier_progress", "title": sec["title"], "ok": sec["ok"],
+        yield {"type": "dossier_progress", "title": labels.get(sec["title"], sec["title"]), "ok": sec["ok"],
                "loaded": len(done), "total": total}
 
     sections, missing = [], []
     for _n, _e, title, _p, _ok in _DOSSIER_SPEC:  # 按清单顺序还原，保证底稿可读性稳定
         sec = done.get(title)
         if sec and sec["ok"]:
-            sections.append({"title": sec["title"], "tool": sec["tool"], "data": sec["data"]})
+            sections.append({"title": labels.get(title, title), "tool": sec["tool"], "data": sec["data"]})
         else:
-            missing.append(title)
+            missing.append(labels.get(title, title))
     return {"code": code, "sections": sections, "missing": missing}
 
 
@@ -234,16 +252,28 @@ def build_dossier(code: str) -> dict:
         return stop.value
 
 
-def dossier_text(dossier: dict) -> str:
+def dossier_text(dossier: dict, lang: Literal["zh", "en"] = "zh") -> str:
     """把底稿渲染成给模型看的纯文本。"""
-    parts = [f"【客观事实底稿 · {dossier['code']}】", "以下全部为接口实时拉取的客观数据，不含任何观点：", ""]
+    english = lang == "en"
+    parts = (
+        [f"# Factual dossier for {dossier['code']}", "The following source data was collected for this debate.", ""]
+        if english else [f"【客观事实底稿 · {dossier['code']}】", "以下全部为接口实时拉取的客观数据，不含任何观点：", ""]
+    )
     for s in dossier["sections"]:
         data = s["data"]
         # 「无记录」这类说明是给模型读的自然语言，别再套一层 JSON 引号
         body = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)[:_SECTION_CAP]
-        parts.append(f"## {s['title']}（来源工具 {s['tool']}）\n{body}\n")
+        if english:
+            if body == NO_RECORD:
+                body = "No records were retrieved. The event may be absent or the source unavailable. Draw no inference from this gap."
+            parts.append(f"## {s['title']} (source: {s['tool']})\n{body}\n")
+        else:
+            parts.append(f"## {s['title']}（来源工具 {s['tool']}）\n{body}\n")
     if dossier["missing"]:
-        parts.append(f"## 数据缺口\n以下数据本次未取到，立论时不得臆测：{('、'.join(dossier['missing']))}")
+        if english:
+            parts.append(f"## Data gaps\nNo data was retrieved for: {', '.join(dossier['missing'])}. Do not speculate.")
+        else:
+            parts.append(f"## 数据缺口\n以下数据本次未取到，立论时不得臆测：{('、'.join(dossier['missing']))}")
     return "\n".join(parts)
 
 
@@ -301,6 +331,32 @@ _STAGE_LABEL = {
     "referee": "中立主持 · 分歧与验证清单",
 }
 
+_STAGE_LABEL_EN = {
+    "bull": "Bullish Analyst",
+    "bear": "Bearish Analyst",
+    "bull_rebut": "Bullish Rebuttal",
+    "bear_rebut": "Bearish Rebuttal",
+    "referee": "Neutral Moderator: Disagreements and Verification",
+}
+
+_ROLE_PROMPTS_EN = {
+    "bull": """You are the bullish analyst. Build the strongest evidence-based case for improving fundamentals.
+Provide a one-sentence thesis, three to five evidence points with figures, and the conditions the thesis depends on.""",
+    "bear": """You are the bearish analyst. Build the strongest evidence-based challenge to the company's fundamentals and valuation.
+Provide a one-sentence challenge, three to five risks with supporting figures, and the conditions the case depends on.""",
+    "bull_rebut": """You are the bullish analyst. Address the bearish case point by point. State where you agree, rebut points where the dossier provides evidence, and identify disagreements where both sides lack evidence. Avoid repeating your opening.""",
+    "bear_rebut": """You are the bearish analyst. Address the bullish case point by point. State where you agree, rebut points where the dossier provides evidence, and identify disagreements where both sides lack evidence. Avoid repeating your opening.""",
+    "referee": """You are the neutral moderator. Summarize the debate without taking sides or issuing a verdict.
+1. List two to four facts both sides accept.
+2. Identify three to five substantive disagreements. Explain each side's view and whether the difference stems from missing data or different readings of the same data.
+3. For each disagreement, specify the evidence to check, where to find it, and when it should be available.
+4. List the material data gaps. Give readers a practical way to verify the arguments independently.""",
+}
+
+_COMMON_RULES_EN = """
+Use only the dossier. Cite concrete figures for each claim. Label missing data and unsupported judgments explicitly. Give no price predictions, trading timing, price targets, ratings, sizing recommendations, or return promises. Write all headings, bullets, and remarks in concise professional English, including paraphrases of source material.
+"""
+
 
 def _stage_plan(rounds: int) -> list[str]:
     if rounds >= 2:
@@ -308,22 +364,25 @@ def _stage_plan(rounds: int) -> list[str]:
     return ["bull", "bear", "referee"]
 
 
-def _build_messages(stage: str, facts: str, transcript: list[dict]) -> list[dict]:
+def _build_messages(stage: str, facts: str, transcript: list[dict], lang: Literal["zh", "en"] = "zh") -> list[dict]:
     """给某个角色拼消息。底稿始终在 system 里；已产生的发言作为上下文喂进去。"""
-    system = f"{_ROLE_PROMPTS[stage]}\n\n{facts}"
+    english = lang == "en"
+    prompt = _ROLE_PROMPTS_EN[stage] + "\n" + _COMMON_RULES_EN if english else _ROLE_PROMPTS[stage]
+    system = f"{prompt}\n\n{facts}"
     user_parts = []
     for t in transcript:
         if stage == "bull" or (stage == "bear" and t["stage"] != "bull"):
             continue  # 首轮陈述：多方不看任何人，空方只看多方
-        user_parts.append(f"【{_STAGE_LABEL[t['stage']]}的发言】\n{t['content']}")
+        label = f"Remarks by {_STAGE_LABEL_EN[t['stage']]}" if english else f"【{_STAGE_LABEL[t['stage']]}的发言】"
+        user_parts.append(f"{label}\n{t['content']}")
     if not user_parts:
         return [{"role": "system", "content": system},
-                {"role": "user", "content": "请基于底稿开始你的陈述。"}]
+                {"role": "user", "content": "Present your case using the dossier." if english else "请基于底稿开始你的陈述。"}]
     return [{"role": "system", "content": system},
-            {"role": "user", "content": "\n\n".join(user_parts) + "\n\n请按你的角色要求输出。"}]
+            {"role": "user", "content": "\n\n".join(user_parts) + ("\n\nRespond in your assigned role." if english else "\n\n请按你的角色要求输出。")}]
 
 
-def run_debate_stream(cfg: dict, code: str, rounds: int = 1, control: DebateControl | None = None):
+def run_debate_stream(cfg: dict, code: str, rounds: int = 1, control: DebateControl | None = None, lang: Literal["zh", "en"] = "zh"):
     """跑一场辩论，yield NDJSON 事件。
 
     事件类型：dossier（底稿就绪）/ stage（角色开始）/ delta（增量文本）/
@@ -332,32 +391,34 @@ def run_debate_stream(cfg: dict, code: str, rounds: int = 1, control: DebateCont
     provider = str(cfg.get("provider", ""))
     is_cli = provider.startswith("cli-")
     control = control or DebateControl()
+    english = lang == "en"
+    labels = _STAGE_LABEL_EN if english else _STAGE_LABEL
 
-    yield {"type": "status", "message": "正在拉取客观事实底稿…"}
+    yield {"type": "status", "message": "Collecting source data…" if english else "正在拉取客观事实底稿…"}
     if control.stopped.is_set():
         return
-    dossier = yield from collect_dossier(code, control)
+    dossier = yield from collect_dossier(code, control, **({"lang": "en"} if english else {}))
     if control.stopped.is_set() or dossier is None:
         return
     # 只有「无记录」说明、没有一条真实数据时同样算取数失败——
     # 让多空基于一份全是「未取到」的底稿互相质疑毫无意义。
     if not any(not isinstance(s["data"], str) for s in dossier["sections"]):
-        yield {"type": "error", "message": "未能取到任何客观数据，无法开始辩论（请检查代码是否正确、网络是否可达）"}
+        yield {"type": "error", "message": "No source data was available. Check the stock code and network connection." if english else "未能取到任何客观数据，无法开始辩论（请检查代码是否正确、网络是否可达）"}
         return
     yield {"type": "dossier",
            "sections": [{"title": s["title"], "tool": s["tool"]} for s in dossier["sections"]],
            "missing": dossier["missing"]}
 
-    facts = dossier_text(dossier)
+    facts = dossier_text(dossier, lang)
     transcript: list[dict] = []
 
     for stage in _stage_plan(rounds):
         if control.stopped.is_set():
             return
-        yield {"type": "stage", "stage": stage, "label": _STAGE_LABEL[stage]}
+        yield {"type": "stage", "stage": stage, "label": labels[stage]}
         if control.stopped.is_set():
             return
-        messages = _build_messages(stage, facts, transcript)
+        messages = _build_messages(stage, facts, transcript, lang)
         buf: list[str] = []
         try:
             if is_cli:
@@ -383,9 +444,9 @@ def run_debate_stream(cfg: dict, code: str, rounds: int = 1, control: DebateCont
             # 必须补一个终态事件：前端按 stage_done 把该角色标记为完成，
             # 只发 error 的话这个角色会永远停在「生成中…」，并让「全部完成」判定不成立、
             # 连带后面能正常跑完的角色也存不进沉淀。
-            yield {"type": "error", "stage": stage, "message": f"{_STAGE_LABEL[stage]}生成失败，请检查模型服务后重试"}
-            yield {"type": "stage_done", "stage": stage, "label": _STAGE_LABEL[stage],
-                   "content": "（本角色生成失败）", "failed": True}
+            yield {"type": "error", "stage": stage, "message": f"{labels[stage]} failed. Check the model service and try again." if english else f"{labels[stage]}生成失败，请检查模型服务后重试"}
+            yield {"type": "stage_done", "stage": stage, "label": labels[stage],
+                   "content": "(Response could not be generated.)" if english else "（本角色生成失败）", "failed": True}
             continue  # 失败内容不进 transcript——不能把错误信息当论据喂给后面的角色
         finally:
             control.release()
@@ -395,10 +456,10 @@ def run_debate_stream(cfg: dict, code: str, rounds: int = 1, control: DebateCont
 
         content = "".join(buf).strip()
         if not content:
-            yield {"type": "error", "stage": stage, "message": f"{_STAGE_LABEL[stage]}未返回正文，请重试"}
-            yield {"type": "stage_done", "stage": stage, "label": _STAGE_LABEL[stage], "content": "", "failed": True}
+            yield {"type": "error", "stage": stage, "message": f"{labels[stage]} returned no response. Please try again." if english else f"{labels[stage]}未返回正文，请重试"}
+            yield {"type": "stage_done", "stage": stage, "label": labels[stage], "content": "", "failed": True}
             continue
         transcript.append({"stage": stage, "content": content})
-        yield {"type": "stage_done", "stage": stage, "label": _STAGE_LABEL[stage], "content": content}
+        yield {"type": "stage_done", "stage": stage, "label": labels[stage], "content": content}
 
     yield {"type": "done", "code": code, "stages": transcript}

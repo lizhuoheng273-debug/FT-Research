@@ -25,7 +25,7 @@ function loadAiNewsStoryApi() {
   }).outputText;
   const module = { exports: {} };
   new Function("require", "module", "exports", compiled)(
-    (name) => name === "@/lib/api" ? { apiUrl: (path) => `/api${path}`, authHeaders: () => ({}) } : {},
+    (name) => name === "@/lib/api" ? { apiUrl: (path) => `/api${path}`, authHeaders: () => ({}) } : (name === "./lang.ts" || name === "./lang" || name === "@/lib/lang") ? { getCurrentLang: () => "zh", tr: (zh) => zh } : {},
     module,
     module.exports,
   );
@@ -94,6 +94,7 @@ function mountAiWorkspace({ query = "source=ai-news", from = "/ai/news", locatio
     } };
     if (name === "@/lib/api") return { apiUrl: (path) => `/api${path}`, authHeaders: () => ({}) };
     if (name === "@/lib/aiNewsStory") return aiNewsStoryApi;
+    if (name === "@/lib/i18n") return { useI18n: () => ({ lang: "zh", isEn: false, setLang: () => {}, toggleLang: () => {}, t: (zh) => zh }) };
     if (name === "@/lib/utils") return { cn: (...classes) => classes.filter(Boolean).join(" ") };
     return new Proxy({}, { get: (_target, key) => key });
   };
@@ -138,6 +139,7 @@ function mountAskAiButton({ pathname = "/ai/news/story/story-1", search = "", st
       buildAiWorkspacePath: (_source, identifiers) => `/ai/conversations?source=ai-news&eventId=${identifiers.eventId}`,
     };
     if (name === "@/lib/llm") return { hasLlm: () => false };
+    if (name === "@/lib/i18n") return { useI18n: () => ({ lang: "zh", isEn: false, setLang: () => {}, toggleLang: () => {}, t: (zh) => zh }) };
     return new Proxy({}, { get: (_target, key) => key });
   };
   new Function("require", "exports", "window", compiled)(require, exports, { location: { search } });

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { isSearchTrigger, type StockSearchItem } from "@/lib/stock-search";
 import { runStockSearch, StockSearchTimeoutError } from "@/lib/stock-search-request";
 
@@ -17,6 +18,7 @@ export interface UseStockSearchResult {
 }
 
 export function useStockSearch(initialQuery = "", limit = 8): UseStockSearchResult {
+  const { lang, t } = useI18n();
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<StockSearchItem[]>([]);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
@@ -61,8 +63,8 @@ export function useStockSearch(initialQuery = "", limit = 8): UseStockSearchResu
         setResults([]);
         setHighlightedIndex(-1);
         setError(reason instanceof StockSearchTimeoutError
-          ? "搜索超时，请重试"
-          : "搜索失败，请稍后重试");
+          ? t("搜索超时，请重试", "Search timed out. Please try again.")
+          : t("搜索失败，请稍后重试", "Search failed. Please try again later."));
       }).finally(() => {
         if (requestId !== requestIdRef.current) return;
         setLoading(false);
@@ -78,7 +80,7 @@ export function useStockSearch(initialQuery = "", limit = 8): UseStockSearchResu
       controllerRef.current?.abort();
       controllerRef.current = null;
     };
-  }, [query, limit]);
+  }, [query, limit, lang, t]);
 
   const close = () => setOpen(false);
   const clear = () => {

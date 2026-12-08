@@ -10,6 +10,7 @@ async function load() {
   vm.runInNewContext(ts.transpileModule(code, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText, {
     exports, Date, Intl, require(name) {
       if (name==='react/jsx-runtime') return {jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})};
+      if (name==='@/lib/i18n') return {useI18n:()=>({lang:'zh',isEn:false,setLang:()=>{},toggleLang:()=>{},t:(zh)=>zh})};
       return new Proxy({}, {get:(_,key)=>key});
     },
   });

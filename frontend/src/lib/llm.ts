@@ -3,6 +3,7 @@
 import { storageSet, storageRemove } from "@/lib/storage";
 
 import { ApiError, apiUrl, authHeaders } from "./api";
+import { tr } from "./lang.ts";
 import type { ProviderId } from "./ai-models";
 
 export interface LlmConfig {
@@ -74,18 +75,18 @@ export async function chatStream(messages: ChatMsg[], context: string, handlers:
     });
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError") throw e; // 主动中止，原样抛给调用方
-    throw new ApiError("连接不到后端，请先启动 backend（uvicorn app:app --port 8900）", 0);
+    throw new ApiError(tr("连接不到后端，请先启动 backend（uvicorn app:app --port 8900）", "Unable to reach the backend service. Please make sure the server is running."), 0);
   }
   // 配置错误（缺 key / 未装 CLI）在流开始前以 HTTP 400 返回
   if (!resp.ok) {
     let body: any = null;
     try { body = await resp.json(); } catch { /* ignore */ }
     if (resp.status === 401) {
-      throw new ApiError("后端开启了访问鉴权（VR_API_KEY）：请在「接入 AI」页底部填写后端访问密钥", 401);
+      throw new ApiError(tr("后端开启了访问鉴权（VR_API_KEY）：请在「接入 AI」页底部填写后端访问密钥", "Backend authentication is enabled (VR_API_KEY). Please enter the access key in Settings."), 401);
     }
     throw new ApiError(body?.detail || `HTTP ${resp.status}`, resp.status);
   }
-  if (!resp.body) throw new ApiError("后端无响应流", 502);
+  if (!resp.body) throw new ApiError(tr("后端无响应流", "Backend returned an empty response stream."), 502);
 
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();

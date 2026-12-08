@@ -8,6 +8,7 @@ import { AskAiButton } from "@/components/ui/AskAiButton";
 import { loadWatch, saveWatch } from "@/lib/watchlist";
 import { StockSearchInput } from "@/components/stock/StockSearchInput";
 import { useLiveQuotes, isTradingHours } from "@/hooks/useLiveQuotes";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 // A 股红涨绿跌（与整个看板一致）。
@@ -35,6 +36,7 @@ const saveLive = (on: boolean) => {
 };
 
 export function Watchlist() {
+  const { isEn, t } = useI18n();
   const navigate = useNavigate();
   const [codes, setCodes] = useState<string[]>(loadWatch);
   const [searchCode, setSearchCode] = useState("");
@@ -59,29 +61,33 @@ export function Watchlist() {
   const aiContext = useMemo(
     () =>
       codes.length
-        ? "我的自选股（本地）：\n" +
+        ? (isEn ? "My Watchlist (local):\n" : "我的自选股（本地）：\n") +
           codes
             .map((c) => {
               const q = quotes[c];
               return q
-                ? `${q.name}(${c}) 现价${q.price} ${pct(q.change_pct)} PE(TTM)${q.pe_ttm ?? "—"} 换手${q.turnover_pct ?? "—"}%`
-                : `${c}（行情未取到）`;
+                ? isEn
+                  ? `${q.name} (${c}) Price ${q.price} ${pct(q.change_pct)} PE(TTM) ${q.pe_ttm ?? "—"} Turnover ${q.turnover_pct ?? "—"}%`
+                  : `${q.name}(${c}) 现价${q.price} ${pct(q.change_pct)} PE(TTM)${q.pe_ttm ?? "—"} 换手${q.turnover_pct ?? "—"}%`
+                : isEn
+                  ? `${c} (quote unavailable)`
+                  : `${c}（行情未取到）`;
             })
             .join("\n")
-        : "还没有自选股。",
-    [codes, quotes],
+        : t("还没有自选股。", "No stocks in watchlist yet."),
+    [codes, quotes, isEn, t],
   );
 
   return (
     <div>
       <PageHeader
-        title="自选股"
-        subtitle="搜索股票进入详情，在详情页加入自选股。数据只存本地、不上传。"
+        title={t("自选股", "Watchlist")}
+        subtitle={t("搜索股票进入详情，在详情页加入自选股。数据只存本地、不上传。", "Search for a stock to open its detail page and add it to your watchlist. Stored locally only.")}
         actions={
           <div className="flex items-center gap-2">
             <button
               onClick={toggleLive}
-              title={live ? "关闭实时行情" : "开启实时行情（交易时段每 3 秒自动刷新）"}
+              title={live ? t("关闭实时行情", "Turn off live quotes") : t("开启实时行情（交易时段每 3 秒自动刷新）", "Enable live quotes (auto-refreshes every 3s during trading hours)")}
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition-colors",
                 live
@@ -100,14 +106,16 @@ export function Watchlist() {
                   )}
                 />
               </span>
-              实时行情
+              {t("实时行情", "Live Quotes")}
             </button>
             {codes.length > 0 && (
               <AskAiButton
                 context={aiContext}
                 workspaceSource="watchlist"
-                label="让 AI 读自选"
-                suggestions={["这几只里哪些估值偏高", "帮我按赛道分组看看", "各自最大的风险点是什么"]}
+                label={t("让 AI 读自选", "Ask AI About Watchlist")}
+                suggestions={isEn
+                  ? ["Which stocks look relatively expensive?", "Group my watchlist by sector", "What is the biggest risk for each stock?"]
+                  : ["这几只里哪些估值偏高", "帮我按赛道分组看看", "各自最大的风险点是什么"]}
               />
             )}
           </div>
@@ -120,15 +128,15 @@ export function Watchlist() {
           onChange={setSearchCode}
           onSelect={(result) => navigate(`/finance/stocks/${result.code}`)}
           onSubmitCode={(value) => navigate(`/finance/stocks/${value}`)}
-          placeholder="搜索股票名称或代码，点击进入详情"
+          placeholder={t("搜索股票名称或代码，点击进入详情", "Search ticker or name…")}
         />
       </GlassCard>
 
       <GlassCard glow>
         <div className="mb-2 flex items-center justify-between">
           <h3 className="flex items-center gap-1.5 font-semibold">
-            <Star className="h-4 w-4 text-primary" /> 自选总览
-            <span className="text-xs font-normal text-muted-foreground">（{codes.length}）</span>
+            <Star className="h-4 w-4 text-primary" /> {t("自选总览", "Watchlist Overview")}
+            <span className="text-xs font-normal text-muted-foreground">{isEn ? `(${codes.length})` : `（${codes.length}）`}</span>
           </h3>
           <div className="flex items-center gap-2 text-[11px] text-muted-foreground/70">
             {error ? (
@@ -137,12 +145,12 @@ export function Watchlist() {
               <>
                 {/* 把「开着却没在刷」的原因说清楚，否则用户会以为坏了 */}
                 {live && !polling && codes.length > 0 && (
-                  <span>{isTradingHours() ? "已暂停（页面未激活）" : "非交易时段 · 已暂停"}</span>
+                  <span>{isTradingHours() ? t("已暂停（页面未激活）", "Paused (tab inactive)") : t("非交易时段 · 已暂停", "After hours · Paused")}</span>
                 )}
-                {polling && <span className="text-primary/80">实时 · 每 3 秒</span>}
+                {polling && <span className="text-primary/80">{t("实时 · 每 3 秒", "Live · Every 3s")}</span>}
                 {updatedAt && (
                   <span className="font-mono">
-                    {new Date(updatedAt).toLocaleTimeString("zh-CN", { hour12: false })}
+                    {new Date(updatedAt).toLocaleTimeString(isEn ? "en-US" : "zh-CN", { hour12: false })}
                   </span>
                 )}
               </>
@@ -151,7 +159,7 @@ export function Watchlist() {
               onClick={refresh}
               disabled={loading}
               className="text-muted-foreground hover:text-primary"
-              title="立即刷新"
+              title={t("立即刷新", "Refresh now")}
             >
               <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
             </button>
@@ -159,14 +167,16 @@ export function Watchlist() {
         </div>
         {codes.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground/60">
-            还没有自选股，请搜索股票并在详情页加入。
+            {t("还没有自选股，请搜索股票并在详情页加入。", "Your watchlist is empty. Search for a stock and add it from its detail page.")}
           </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border/50 text-left text-xs text-muted-foreground">
-                  {["名称", "代码", "现价", "涨跌%", "PE(TTM)", "PB", "换手%", ""].map((h) => (
+                  {(isEn
+                    ? ["Name", "Code", "Price", "Chg%", "PE(TTM)", "PB", "Turnover%", ""]
+                    : ["名称", "代码", "现价", "涨跌%", "PE(TTM)", "PB", "换手%", ""]).map((h) => (
                     <th key={h} className="whitespace-nowrap px-2 py-2 font-medium">
                       {h}
                     </th>
@@ -189,7 +199,7 @@ export function Watchlist() {
                         <button
                           onClick={() => remove(c)}
                           className="text-muted-foreground/50 hover:text-destructive"
-                          title="移除"
+                          title={t("移除", "Remove")}
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>

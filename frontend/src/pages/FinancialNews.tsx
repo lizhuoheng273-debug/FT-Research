@@ -10,16 +10,21 @@ import {
   type FinancialDailyEdition,
   type FinancialDailyEditionSummary,
 } from "@/lib/api";
+import { useI18n, type Lang } from "@/lib/i18n";
+
+const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function safeUrl(value?: string | null) {
   return value && /^https?:\/\//i.test(value) ? value : undefined;
 }
 
-function groupEditionsByMonth(items: FinancialDailyEditionSummary[]) {
+function groupEditionsByMonth(items: FinancialDailyEditionSummary[], lang: Lang = "zh") {
   const groups = new Map<string, FinancialDailyEditionSummary[]>();
   for (const row of items) {
     const m = row.editionDate.match(/^(\d{4})-(\d{2})/);
-    const label = m ? `${m[1]} 年 ${Number(m[2])} 月` : row.editionDate;
+    const label = m
+      ? (lang === "en" ? `${MONTHS_EN[Number(m[2]) - 1] || m[2]} ${m[1]}` : `${m[1]} 年 ${Number(m[2])} 月`)
+      : row.editionDate;
     groups.set(label, [...(groups.get(label) || []), row]);
   }
   return [...groups];
@@ -57,24 +62,25 @@ function FinanceArchive({
   onCollapse?: () => void;
   compact?: boolean;
 }) {
+  const { lang, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const groups = useMemo(() => groupEditionsByMonth(entries), [entries]);
+  const groups = useMemo(() => groupEditionsByMonth(entries, lang), [entries, lang]);
 
   return (
     <aside className="edition-archive min-w-0">
       {!compact && (
         <div className="flex items-center justify-between px-2 py-2.5">
-          <span className="text-sm font-semibold">往期</span>
+          <span className="text-sm font-semibold">{t("往期", "Archive")}</span>
           {onCollapse && (
             <button
               type="button"
               onClick={onCollapse}
-              title="收起往期侧栏"
-              aria-label="收起往期侧栏"
+              title={t("收起往期侧栏", "Collapse archive sidebar")}
+              aria-label={t("收起往期侧栏", "Collapse archive sidebar")}
               className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-[var(--edition-muted)] transition-colors hover:bg-[var(--edition-tint)] hover:text-[var(--edition-accent)]"
             >
               <PanelLeftClose className="h-3.5 w-3.5" />
-              <span>收起</span>
+              <span>{t("收起", "Hide")}</span>
             </button>
           )}
         </div>
@@ -87,7 +93,7 @@ function FinanceArchive({
           onClick={() => setExpanded((value) => !value)}
           className="flex w-full items-center justify-between border-b border-[var(--edition-line)] px-2 py-2 text-sm font-semibold"
         >
-          往期 <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? "rotate-180" : ""}`} />
+          {t("往期", "Archive")} <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? "rotate-180" : ""}`} />
         </button>
       )}
       <div
@@ -120,7 +126,7 @@ function FinanceArchive({
                   >
                     <span className="w-6 shrink-0 text-center font-mono text-base font-semibold">{item.editionDate.slice(-2)}</span>
                     <span className="shrink-0 text-xs text-[var(--edition-muted)]">
-                      {item.editionType === "morning" ? "早" : "晚"}
+                      {item.editionType === "morning" ? t("早", "AM") : t("晚", "PM")}
                     </span>
                     <span className="min-w-0 truncate text-xs">{item.leadTitle}</span>
                   </button>
@@ -135,6 +141,7 @@ function FinanceArchive({
 }
 
 export function FinancialNews() {
+  const { lang, isEn, t } = useI18n();
   const [params, setParams] = useSearchParams();
   const requestedEditionKey = params.get("editionKey") || "";
   const requestedTypeParam = params.get("edition");
@@ -168,7 +175,7 @@ export function FinancialNews() {
     const timeoutId = window.setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, 15000);
+    }, 30000);
     setLoading(true);
     setError(null);
 
@@ -201,7 +208,7 @@ export function FinancialNews() {
         if (ed && typeof ed === "object") {
           setEdition(ed);
         } else {
-          setError("金融日报数据暂不可用，请重试");
+          setError(t("金融日报数据暂不可用，请重试", "Financial Daily is temporarily unavailable. Please retry."));
         }
         setLoading(false);
       })
@@ -216,7 +223,7 @@ export function FinancialNews() {
               if (cancelled) return;
               if (archived && typeof archived === "object") {
                 setEdition(archived);
-                setError("最新排刊响应较慢，已先为您展示最近一期归档日报");
+                setError(t("最新排刊响应较慢，已先为您展示最近一期归档日报", "Latest edition is taking longer than expected — showing the most recent archive."));
                 setLoading(false);
                 return;
               }
@@ -224,11 +231,11 @@ export function FinancialNews() {
               // Fall through
             }
           }
-          setError("加载金融日报超时，请点击重试或从左侧切换往期日报");
+          setError(t("加载金融日报超时，请点击重试或从左侧切换往期日报", "Financial Daily request timed out. Please retry or pick an archived edition."));
           setLoading(false);
           return;
         }
-        setError(reason instanceof Error ? reason.message : "金融日报暂不可用");
+        setError(reason instanceof Error ? reason.message : t("金融日报暂不可用", "Financial Daily is unavailable"));
         setLoading(false);
       })
       .finally(() => {
@@ -240,7 +247,7 @@ export function FinancialNews() {
       window.clearTimeout(timeoutId);
       controller.abort();
     };
-  }, [requestedEditionKey, requestedType, revision]);
+  }, [requestedEditionKey, requestedType, revision, lang]);
 
   useEffect(() => {
     if (!edition?.refreshing && !edition?.initializing) return;
@@ -265,7 +272,7 @@ export function FinancialNews() {
             window.clearInterval(timer);
             setRefreshing(false);
             if (next.generatedAt !== baseGeneratedAt) {
-              setRefreshMessage("本期金融日报已更新");
+              setRefreshMessage(t("本期金融日报已更新", "Financial Daily updated"));
               api.financialDailyEditions().then((l) => setEditions(Array.isArray(l) ? l : [])).catch(() => undefined);
             }
           }
@@ -278,7 +285,7 @@ export function FinancialNews() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [edition?.refreshing, edition?.initializing, edition?.generatedAt, requestedEditionKey, requestedType]);
+  }, [edition?.refreshing, edition?.initializing, edition?.generatedAt, requestedEditionKey, requestedType, lang]);
 
   const selectEditionKey = (key: string) => {
     setParams({ editionKey: key });
@@ -306,7 +313,7 @@ export function FinancialNews() {
     if (refreshing || loading || isArchivedEdition) return;
     const originSelection = { requestedEditionKey, requestedType };
     setRefreshing(true);
-    setRefreshMessage("正在更新信源并重新编排…");
+    setRefreshMessage(t("正在更新信源并重新编排…", "Refreshing sources and rebuilding edition…"));
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 60000);
     try {
@@ -326,9 +333,9 @@ export function FinancialNews() {
         setCalendar(refreshedCal.calendar);
       }
       if (updated?.refreshing) {
-        setRefreshMessage("后台正在编排新版金融日报，完成后自动刷新…");
+        setRefreshMessage(t("后台正在编排新版金融日报，完成后自动刷新…", "Building new edition in background — page will refresh automatically…"));
       } else {
-        setRefreshMessage(refreshedCal?.calendar ? "本期金融日报与日程已更新" : "本期金融日报已更新");
+        setRefreshMessage(refreshedCal?.calendar ? t("本期金融日报与日程已更新", "Financial Daily and calendar updated") : t("本期金融日报已更新", "Financial Daily updated"));
         setRevision((value) => value + 1);
       }
     } catch (reason) {
@@ -340,10 +347,10 @@ export function FinancialNews() {
       }
       setRefreshMessage(
         controller.signal.aborted
-          ? "刷新超时，请稍后重试"
+          ? t("刷新超时，请稍后重试", "Refresh timed out. Please try again.")
           : reason instanceof Error
             ? reason.message
-            : "刷新失败，请稍后重试",
+            : t("刷新失败，请稍后重试", "Refresh failed. Please try again."),
       );
     } finally {
       window.clearTimeout(timer);
@@ -399,7 +406,7 @@ export function FinancialNews() {
                   activeType === val ? "bg-[var(--edition-tint)] text-[var(--edition-accent)]" : "text-[var(--edition-muted)]"
                 }`}
               >
-                {val === "morning" ? "早报 08:00" : "晚报 18:00"}
+                {val === "morning" ? t("早报 08:00", "Morning 08:00") : t("晚报 18:00", "Evening 18:00")}
               </button>
             ))}
           </div>
@@ -427,7 +434,7 @@ export function FinancialNews() {
                       activeType === val ? "bg-[var(--edition-tint)] text-[var(--edition-accent)]" : "text-[var(--edition-muted)]"
                     }`}
                   >
-                    {val === "morning" ? "早报 08:00" : "晚报 18:00"}
+                    {val === "morning" ? t("早报 08:00", "Morning 08:00") : t("晚报 18:00", "Evening 18:00")}
                   </button>
                 ))}
               </div>
@@ -444,7 +451,7 @@ export function FinancialNews() {
                 className="inline-flex items-center gap-1 font-medium text-[var(--edition-accent)] hover:underline"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                重试
+                {t("重试", "Retry")}
               </button>
             </div>
           )}
@@ -458,7 +465,7 @@ export function FinancialNews() {
           {loading && !edition ? (
             <div className="flex items-center justify-center gap-2 py-24 text-sm text-[var(--edition-muted)]">
               <Loader2 className="h-4 w-4 animate-spin" />
-              正在加载金融日报…
+              {t("正在加载金融日报…", "Loading Financial Daily…")}
             </div>
           ) : edition ? (
             <article className="edition-report min-w-0">
@@ -468,19 +475,19 @@ export function FinancialNews() {
                 </p>
                 <div className="edition-masthead-content flex items-center justify-between gap-4 py-5">
                   <div className="min-w-0">
-                    <h1 className="edition-masthead-title text-3xl font-black tracking-tight">金融日报</h1>
+                    <h1 className="edition-masthead-title text-3xl font-black tracking-tight">{t("金融日报", "Financial Daily")}</h1>
                     <div className="mt-2.5 flex flex-wrap items-center gap-2">
                       {!railOpen && editions.length > 0 && (
                         <>
                           <button
                             type="button"
                             onClick={() => toggleRail(true)}
-                            title="展开往期侧栏"
-                            aria-label="展开往期侧栏"
+                            title={t("展开往期侧栏", "Open archive sidebar")}
+                            aria-label={t("展开往期侧栏", "Open archive sidebar")}
                             className="hidden min-[1180px]:inline-flex items-center gap-1 rounded-md border border-[var(--edition-line)] px-2.5 py-1 text-xs text-[var(--edition-muted)] transition-colors hover:border-[var(--edition-accent)]/40 hover:text-[var(--edition-accent)]"
                           >
                             <PanelLeftOpen className="h-3.5 w-3.5" />
-                            往期
+                            {t("往期", "Archive")}
                           </button>
                           <div className="hidden min-[1180px]:inline-flex gap-0.5 rounded-md border border-[var(--edition-line)] bg-[var(--edition-surface)] p-0.5">
                             {(["morning", "evening"] as const).map((val) => (
@@ -493,7 +500,7 @@ export function FinancialNews() {
                                   activeType === val ? "bg-[var(--edition-tint)] text-[var(--edition-accent)]" : "text-[var(--edition-muted)]"
                                 }`}
                               >
-                                {val === "morning" ? "早报" : "晚报"}
+                                {val === "morning" ? t("早报", "Morning") : t("晚报", "Evening")}
                               </button>
                             ))}
                           </div>
@@ -503,8 +510,12 @@ export function FinancialNews() {
                         context={aiContext}
                         workspaceSource="news"
                         workspaceDate={edition.editionKey}
-                        label="问 AI"
-                        suggestions={[
+                        label={t("问 AI", "Ask AI")}
+                        suggestions={isEn ? [
+                          "Summarize the top cross-market themes in this edition",
+                          "Connect macro policy shifts with major earnings reports",
+                          "Highlight the most important upcoming calendar catalysts",
+                        ] : [
                           "总结本期金融日报最核心的跨市场主线",
                           "梳理本期宏观政策与公司财报之间的关键联系",
                           "结合未来日程列出近期最值得跟踪的节点",
@@ -513,15 +524,15 @@ export function FinancialNews() {
                       {!isArchivedEdition && (
                         <button
                           type="button"
-                          aria-label={refreshing ? "正在刷新金融日报" : "刷新金融日报"}
-                          title="刷新金融日报"
+                          aria-label={refreshing ? t("正在刷新金融日报", "Refreshing Financial Daily") : t("刷新金融日报", "Refresh Financial Daily")}
+                          title={t("刷新金融日报", "Refresh Financial Daily")}
                           aria-busy={refreshing || loading}
                           disabled={refreshing || loading}
                           onClick={() => void refresh()}
                           className="inline-flex items-center gap-1 rounded-md border border-[var(--edition-line)] px-2.5 py-1 text-xs text-[var(--edition-muted)] transition-colors hover:text-[var(--edition-accent)] disabled:opacity-50"
                         >
                           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-                          更新
+                          {t("更新", "Refresh")}
                         </button>
                       )}
                       {refreshMessage && (
@@ -538,7 +549,7 @@ export function FinancialNews() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2 border-y border-[var(--edition-line)] py-3 text-xs text-[var(--edition-muted)]">
                   <BookOpen className="h-3.5 w-3.5" />
-                  <span>{totalStories} 件大事</span>
+                  <span>{t(`${totalStories} 件大事`, `${totalStories} stories`)}</span>
                 </div>
               </header>
 
@@ -547,7 +558,7 @@ export function FinancialNews() {
                 <div className="edition-headline-column min-w-0 py-7">
                   {edition.lead ? (
                     <>
-                      <p className="text-xs font-bold tracking-wide text-[var(--edition-accent)]">头条</p>
+                      <p className="text-xs font-bold tracking-wide text-[var(--edition-accent)]">{t("头条", "LEAD STORY")}</p>
                       <h2 className="edition-headline-title mt-3 break-words font-black">
                         <Link to={`/finance/news/story/${edition.lead.reportKey}`} className="transition-colors hover:text-[var(--edition-accent)]">
                           {edition.lead.title}
@@ -562,7 +573,7 @@ export function FinancialNews() {
                           to={`/finance/news/story/${edition.lead.reportKey}`}
                           className="font-medium text-[var(--edition-accent)] hover:underline"
                         >
-                          阅读全文 →
+                          {t("阅读全文 →", "Read full story →")}
                         </Link>
                         {leadOriginHref && (
                           <a
@@ -571,20 +582,20 @@ export function FinancialNews() {
                             target="_blank"
                             className="inline-flex items-center gap-0.5 text-[var(--edition-muted)] hover:text-[var(--edition-accent)]"
                           >
-                            原文 <ArrowUpRight className="h-3 w-3" />
+                            {t("原文", "Source")} <ArrowUpRight className="h-3 w-3" />
                           </a>
                         )}
                       </div>
                     </>
                   ) : (
-                    <p className="text-sm text-[var(--edition-muted)]">本期暂无达到精选标准的头条新闻。</p>
+                    <p className="text-sm text-[var(--edition-muted)]">{t("本期暂无达到精选标准的头条新闻。", "No lead story met the editorial threshold for this edition.")}</p>
                   )}
                 </div>
 
                 <aside className="edition-picks min-w-0 border-t border-[var(--edition-line)] py-7">
                   {(edition.keyPicks || []).length > 0 && (
                     <>
-                      <h2 className="font-semibold">今日看点</h2>
+                      <h2 className="font-semibold">{t("今日看点", "Key Picks")}</h2>
                       <ol className="mt-1 divide-y divide-[var(--edition-line)]">
                         {(edition.keyPicks || []).map((pick, i) => (
                           <li key={pick.reportKey} className="flex items-start gap-2.5 py-3 text-sm leading-snug">
@@ -607,14 +618,14 @@ export function FinancialNews() {
                       </ol>
                     </>
                   )}
-                  <h2 className="mt-5 font-semibold">本期版面</h2>
+                  <h2 className="mt-5 font-semibold">{t("本期版面", "In This Issue")}</h2>
                   <ol className="mt-1 text-sm">
                     {activeSections.map((sec, i) => (
                       <li key={sec.key}>
                         <a href={`#fin-sec-${sec.key}`} className="flex gap-2 py-1.5 transition-colors hover:text-[var(--edition-accent)]">
                           <span className="font-mono text-[var(--edition-accent)]">{String(i + 1).padStart(2, "0")}</span>
                           <span className="flex-1">{sec.name}</span>
-                          <span className="text-[var(--edition-muted)]">{sec.items.length} 件</span>
+                          <span className="text-[var(--edition-muted)]">{t(`${sec.items.length} 件`, `${sec.items.length}`)}</span>
                         </a>
                       </li>
                     ))}
@@ -623,8 +634,8 @@ export function FinancialNews() {
                         <span className="font-mono text-[var(--edition-accent)]">
                           {String(activeSections.length + 1).padStart(2, "0")}
                         </span>
-                        <span className="flex-1">未来重要日程</span>
-                        <span className="text-[var(--edition-muted)]">{calendarData?.items?.length || 0} 项</span>
+                        <span className="flex-1">{t("未来重要日程", "Upcoming Calendar")}</span>
+                        <span className="text-[var(--edition-muted)]">{t(`${calendarData?.items?.length || 0} 项`, `${calendarData?.items?.length || 0}`)}</span>
                       </a>
                     </li>
                   </ol>
@@ -658,7 +669,7 @@ export function FinancialNews() {
                               to={`/finance/news/story/${item.reportKey}`}
                               className="font-medium text-[var(--edition-accent)] hover:underline"
                             >
-                              {item.bucket === "market" ? "查看走势与详情" : item.bodyMode === "full" ? "阅读长文" : "查看详情"}
+                              {item.bucket === "market" ? t("查看走势与详情", "View chart & details") : item.bodyMode === "full" ? t("阅读长文", "Read full article") : t("查看详情", "Details")}
                             </Link>
                             {originHref && (
                               <a
@@ -667,7 +678,7 @@ export function FinancialNews() {
                                 target="_blank"
                                 className="inline-flex items-center gap-0.5 text-[var(--edition-muted)] hover:text-[var(--edition-accent)]"
                               >
-                                原文 <ArrowUpRight className="h-3 w-3" />
+                                {t("原文", "Source")} <ArrowUpRight className="h-3 w-3" />
                               </a>
                             )}
                           </div>

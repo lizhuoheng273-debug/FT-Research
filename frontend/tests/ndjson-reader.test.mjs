@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 
 const js=ts.transpileModule(await readFile(new URL('../src/lib/ndjson.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-function load(body){const exports={};vm.runInNewContext(js,{exports,TextDecoder,DOMException,fetch:async()=>({ok:true,body}),require:()=>({ApiError:Error,apiUrl:x=>x,authHeaders:()=>({})})});return exports.streamNdjson;}
+function load(body){const exports={};vm.runInNewContext(js,{exports,TextDecoder,DOMException,fetch:async()=>({ok:true,body}),require:()=>({ApiError:Error,apiUrl:x=>x,authHeaders:()=>({}),tr:zh=>zh})});return exports.streamNdjson;}
 
 test('NDJSON delivers split UTF-8 immediately and flushes final unterminated line',async()=>{
   let controller;const body=new ReadableStream({start(c){controller=c;}});const received=[];

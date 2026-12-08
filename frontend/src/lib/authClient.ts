@@ -1,3 +1,5 @@
+import { langHeaders } from "./lang.ts";
+
 export type AuthIdentity = { id: string; kind: 'owner' | 'guest'; expiresAt: string | number | null };
 
 let guestToken: string | null = null;
@@ -14,7 +16,7 @@ function csrfToken() {
 }
 
 function headers(method?: string): Record<string, string> {
-  const result: Record<string, string> = {};
+  const result: Record<string, string> = { ...langHeaders() };
   if (guestToken) result.Authorization = `Bearer ${guestToken}`;
   if (identity?.kind === 'owner' && method && method !== 'GET') result['X-CSRF-Token'] = csrfToken();
   return result;

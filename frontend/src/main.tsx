@@ -4,16 +4,19 @@ import { RouterProvider } from "react-router-dom";
 import { Toaster } from "sonner";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { AuthProvider } from "./components/auth/AuthProvider";
+import { LanguageProvider } from "./lib/i18n";
 import { router } from "./router";
 import "./index.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <AuthProvider>
-      <ErrorBoundary>
-        <RouterProvider router={router} />
-        <Toaster position="bottom-right" theme="dark" richColors closeButton duration={3500} />
-      </ErrorBoundary>
-    </AuthProvider>
+    <LanguageProvider>
+      <AuthProvider>
+        <ErrorBoundary>
+          <RouterProvider router={router} />
+          <Toaster position="bottom-right" theme="dark" richColors closeButton duration={3500} />
+        </ErrorBoundary>
+      </AuthProvider>
+    </LanguageProvider>
   </StrictMode>
 );

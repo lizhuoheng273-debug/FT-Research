@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type Quote } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 
 export function isAStockTradingTime(now = new Date()): boolean {
   const parts = new Intl.DateTimeFormat("en-GB", {
@@ -12,6 +13,7 @@ export function isAStockTradingTime(now = new Date()): boolean {
 }
 
 export function useLiveStockQuote(code: string) {
+  const { lang } = useI18n();
   const [quote, setQuote] = useState<Quote | null>(null);
   const [error, setError] = useState(false);
   const requestIdRef = useRef(0);
@@ -46,7 +48,7 @@ export function useLiveStockQuote(code: string) {
       document.removeEventListener("visibilitychange", onVisibility);
       requestIdRef.current += 1;
     };
-  }, [code]);
+  }, [code, lang]);
 
   return { quote, error };
 }

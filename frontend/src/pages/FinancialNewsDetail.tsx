@@ -12,6 +12,8 @@ import {
   type FinancialNewsItem,
   type FinancialReportDetail,
 } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
+import { tr } from "@/lib/lang";
 
 type LegacyStory = FinancialHotRankItem | FinancialNewsItem;
 
@@ -32,13 +34,13 @@ function adaptLegacy(item: LegacyStory): FinancialReportDetail {
     outline: [],
     marketChart: null,
     publishedAt: item.publishedAt,
-    timeLabel: item.publishedAt ? item.publishedAt.slice(0, 16).replace("T", " ") : "近期",
-    relativeTime: "近期",
-    sourceName: isHot ? placements[0]?.sourceName || "平台热榜" : legacy.source || "公开来源",
-    sourceTier: isHot ? "平台要闻" : "公开报道",
+    timeLabel: item.publishedAt ? item.publishedAt.slice(0, 16).replace("T", " ") : tr("近期", "Recent"),
+    relativeTime: tr("近期", "Recent"),
+    sourceName: isHot ? placements[0]?.sourceName || tr("平台热榜", "Trending") : legacy.source || tr("公开来源", "Public source"),
+    sourceTier: isHot ? tr("平台要闻", "Headline") : tr("公开报道", "Public report"),
     originalUrl: item.originalUrl || placements[0]?.originalUrl || "",
     bucket: "macro",
-    bucketName: isHot ? "财经要闻" : legacy.category || "财经资讯",
+    bucketName: isHot ? tr("财经要闻", "Finance Headlines") : legacy.category || tr("财经资讯", "Finance News"),
     eventSummary: null,
     followups: [],
     sameNodeReports: [],
@@ -58,6 +60,7 @@ export function FinancialNewsDetail() {
   const { eventId = "" } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const { lang, isEn, t } = useI18n();
   const fallback = (location.state as { fallback?: LegacyStory } | null)?.fallback;
   const [detail, setDetail] = useState<FinancialReportDetail | null>(fallback ? adaptLegacy(fallback) : null);
   const [loading, setLoading] = useState(true);
@@ -90,7 +93,7 @@ export function FinancialNewsDetail() {
           .catch((reason) => {
             if (cancelled || controller.signal.aborted) return;
             const err = reason ?? firstErr;
-            setError(err instanceof Error ? err.message : "资讯详情暂不可用");
+            setError(err instanceof Error ? err.message : t("资讯详情暂不可用", "Article details unavailable"));
           });
       })
       .finally(() => {
@@ -100,7 +103,7 @@ export function FinancialNewsDetail() {
       cancelled = true;
       controller.abort();
     };
-  }, [eventId, reloadTick]);
+  }, [eventId, reloadTick, lang]);
 
   const context = useMemo(
     () =>
@@ -150,7 +153,7 @@ export function FinancialNewsDetail() {
             className="inline-flex items-center gap-1.5 text-[var(--edition-muted)] transition-colors duration-150 hover:text-[var(--edition-accent)]"
           >
             <ArrowLeft className="h-4 w-4" />
-            返回金融日报
+            {t("返回金融日报", "Back to Financial Daily")}
           </button>
           <div className="flex flex-wrap items-center gap-3">
             {detail && (
@@ -158,8 +161,10 @@ export function FinancialNewsDetail() {
                 context={context}
                 workspaceSource="news-story"
                 workspaceEventId={eventId}
-                label="针对此条问 AI"
-                suggestions={["这件事最核心的市场影响是什么？", "拆解原文中的关键数据与逻辑", "还有哪些后续数据需要验证？"]}
+                label={t("针对此条问 AI", "Ask AI About This")}
+                suggestions={isEn
+                  ? ["What is the core market impact of this story?", "Break down the key numbers and logic in this report.", "What upcoming data points should be verified next?"]
+                  : ["这件事最核心的市场影响是什么？", "拆解原文中的关键数据与逻辑", "还有哪些后续数据需要验证？"]}
               />
             )}
             {originalHref && (
@@ -169,7 +174,7 @@ export function FinancialNewsDetail() {
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-[var(--edition-muted)] transition-colors duration-150 hover:text-[var(--edition-accent)]"
               >
-                原文
+                {t("原文", "Source")}
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </a>
             )}
@@ -181,7 +186,7 @@ export function FinancialNewsDetail() {
             <span>{error}</span>
             <button type="button" onClick={load} className="inline-flex items-center gap-1 text-xs font-medium text-[var(--edition-accent)] hover:underline">
               <RefreshCw className="h-3.5 w-3.5" />
-              重试
+              {t("重试", "Retry")}
             </button>
           </div>
         )}
@@ -189,7 +194,7 @@ export function FinancialNewsDetail() {
         {!detail && loading ? (
           <p className="flex items-center justify-center gap-2 py-20 text-sm text-[var(--edition-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" />
-            正在加载正文…
+            {t("正在加载正文…", "Loading article…")}
           </p>
         ) : detail ? (
           <div className={hasToc ? "grid grid-cols-1 gap-12 lg:grid-cols-[minmax(0,1fr)_220px]" : ""}>
@@ -221,7 +226,7 @@ export function FinancialNewsDetail() {
                   >
                     <span className="inline-flex items-center gap-1.5">
                       <List className="h-3.5 w-3.5 text-[var(--edition-accent)]" />
-                      本文目录（{outline.length} 节）
+                      {t(`本文目录（${outline.length} 节）`, `Table of Contents (${outline.length} sections)`)}
                     </span>
                     <ChevronDown className={`h-4 w-4 transition-transform ${tocOpen ? "rotate-180" : ""}`} />
                   </button>
@@ -244,14 +249,14 @@ export function FinancialNewsDetail() {
 
               {/* 答案前置核心摘要（参照 AIHOT：浅色强调背景 + 主题色标题） */}
               <section className="mt-6 rounded-r-lg border-l-2 border-[var(--edition-accent)] bg-[var(--edition-tint)] px-5 py-4">
-                <p className="text-xs font-semibold tracking-wide text-[var(--edition-accent)]">核心摘要</p>
+                <p className="text-xs font-semibold tracking-wide text-[var(--edition-accent)]">{t("核心摘要", "Key Takeaways")}</p>
                 <p className="mt-2 whitespace-pre-wrap text-[15px] leading-[1.9] text-foreground/95">
                   {detail.summary}
                 </p>
                 {sameNodeReports.length > 0 && (
                   <details className="mt-3 border-t border-[var(--edition-line)] pt-2.5 text-xs">
                     <summary className="cursor-pointer select-none text-[var(--edition-muted)] transition-colors hover:text-[var(--edition-accent)]">
-                      另外 {sameNodeReports.length} 家也报道了 ▾
+                      {t(`另外 ${sameNodeReports.length} 家也报道了 ▾`, `${sameNodeReports.length} other outlets also covered this ▾`)}
                     </summary>
                     <ul className="mt-2 space-y-1.5">
                       {sameNodeReports.map((other) => (
@@ -274,7 +279,7 @@ export function FinancialNewsDetail() {
               {detail.marketChart && (
                 <section className="mt-8 border-t border-[var(--edition-line)] pt-6">
                   <div className="mb-3 flex items-baseline justify-between gap-2">
-                    <h2 className="text-base font-bold">{detail.marketChart.name} 走势图</h2>
+                    <h2 className="text-base font-bold">{t(`${detail.marketChart.name} 走势图`, `${detail.marketChart.name} Chart`)}</h2>
                     <span className="font-mono text-xs text-[var(--edition-accent)]">{detail.marketChart.code}</span>
                   </div>
                   <MarketChart
@@ -285,11 +290,11 @@ export function FinancialNewsDetail() {
                 </section>
               )}
 
-              {/* 中文完整正文（参照 AIHOT：简洁正文头 + 舒适行距） */}
+              {/* 完整正文 */}
               {hasFullBody && (
                 <section className="mt-8 border-t border-[var(--edition-line)] pt-6">
                   <div className="mb-4 flex items-center justify-between text-xs text-[var(--edition-muted)]">
-                    <span>{isTranslated ? "正文 · AI 翻译" : "正文"}</span>
+                    <span>{isTranslated ? t("正文 · AI 翻译", "Full Text · AI Translated") : t("正文", "Full Text")}</span>
                   </div>
                   <div className="prose prose-sm max-w-none leading-[1.95] text-foreground/90 dark:prose-invert sm:prose-base">
                     <ReactMarkdown
@@ -324,7 +329,7 @@ export function FinancialNewsDetail() {
 
               {/* 底部出处直达 */}
               <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--edition-line)] pt-5 text-xs text-[var(--edition-muted)]">
-                <span>来源：{detail.sourceName}</span>
+                <span>{t("来源：", "Source: ")}{detail.sourceName}</span>
                 {originalHref ? (
                   <a
                     href={originalHref}
@@ -332,27 +337,27 @@ export function FinancialNewsDetail() {
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 font-medium text-[var(--edition-accent)] hover:underline"
                   >
-                    直达原始报道原文
+                    {t("直达原始报道原文", "Read original source")}
                     <ArrowUpRight className="h-3.5 w-3.5" />
                   </a>
                 ) : (
-                  <span>原文链接暂缺</span>
+                  <span>{t("原文链接暂缺", "Original link unavailable")}</span>
                 )}
               </footer>
 
-              {/* 事件后续（参照 AIHOT：竖向时间轴 + 主题色高亮节点；无增量进展时整块隐藏） */}
+              {/* 事件后续 */}
               {followups.length > 0 && (
                 <section className="mt-10 border-t border-[var(--edition-line)] pt-7">
                   <div className="mb-5 flex items-baseline justify-between gap-3">
                     <h2 className="text-sm font-bold">
-                      事件后续 <span className="font-mono font-normal text-[var(--edition-muted)]">· {followups.length}</span>
+                      {t("事件后续", "Follow-up Coverage")} <span className="font-mono font-normal text-[var(--edition-muted)]">· {followups.length}</span>
                     </h2>
                     {detail.eventSummary && (
                       <Link
                         to={`/finance/news/event/${detail.eventSummary.storyId}`}
                         className="inline-flex items-center gap-0.5 text-xs font-medium text-[var(--edition-accent)] transition-opacity hover:opacity-80 hover:underline"
                       >
-                        查看完整事件
+                        {t("查看完整事件", "View full event")}
                         <ChevronRight className="h-3.5 w-3.5" />
                       </Link>
                     )}
@@ -395,7 +400,7 @@ export function FinancialNewsDetail() {
             {hasToc && (
               <aside className="hidden lg:block">
                 <div className="sticky top-6 border-l border-[var(--edition-line)] pl-4">
-                  <div className="mb-3 text-xs font-semibold text-[var(--edition-accent)]">目录</div>
+                  <div className="mb-3 text-xs font-semibold text-[var(--edition-accent)]">{t("目录", "Contents")}</div>
                   <nav className="space-y-2 text-xs">
                     {outline.map((item) => (
                       <a

@@ -1,3 +1,5 @@
+import { tr } from "./lang.ts";
+
 export type ConversationEvent = { runId: string; seq: number; type: string; payload?: Record<string, any> };
 export type ConversationInput = { clientRequestId: string; question: string; context: Record<string, any>; reasoningEffort?: "low" | "high" | "max" };
 export type ConversationProgress = { phase: string; status: string; message: string; tool?: string; callId?: string; elapsedMs?: number; startedAt?: number };
@@ -50,7 +52,7 @@ function mergeProgress(state: State, payload: Record<string, any>) {
   else state.toolUses[index] = { ...state.toolUses[index], ...tool };
   if (next.status !== 'running') {
     const running = state.toolUses.filter(tool => tool.status === 'running');
-    if (running.length) state.progress = { phase: 'tool', status: 'running', message: `正在调用：${running.map(tool => tool.name).join('、')}…` };
+    if (running.length) state.progress = { phase: 'tool', status: 'running', message: tr(`正在调用：${running.map(tool => tool.name).join('、')}…`, `Running: ${running.map(tool => tool.name).join(', ')}…`) };
   }
 }
 
@@ -60,7 +62,7 @@ export function createConversationClient(api: Api) {
   const failStream = (state: State, runId: string) => {
     if (state.activeRunId !== runId) return;
     state.status = 'error';
-    state.error = '连接中断，已保留收到的内容，请重试加载记录';
+    state.error = tr('连接中断，已保留收到的内容，请重试加载记录', 'Connection interrupted. Partial response kept — please retry.');
     state.historyLoading = false;
     state.progress = null;
     state.activeRunId = null;
@@ -104,7 +106,7 @@ export function createConversationClient(api: Api) {
     }).catch((error: any) => {
       if (states.get(conversationId) !== state || state.attachVersion !== attachVersion) return;
       state.historyLoading = false;
-      state.error = error?.message || '记录加载失败，请重试';
+      state.error = error?.message || tr('记录加载失败，请重试', 'Failed to load history. Please retry.');
       notify(state);
     });
     return () => { state.listeners.delete(listener); };
@@ -130,19 +132,19 @@ export function createConversationClient(api: Api) {
         if (next.type === 'progress') {
           mergeProgress(state, payload);
         } else if (next.type === 'tool') {
-          mergeProgress(state, { phase: 'tool', status: 'running', tool: payload.tool || (next as any).tool, message: payload.message || `正在调用：${payload.tool || (next as any).tool}` });
+          mergeProgress(state, { phase: 'tool', status: 'running', tool: payload.tool || (next as any).tool, message: payload.message || tr(`正在调用：${payload.tool || (next as any).tool}`, `Running: ${payload.tool || (next as any).tool}`) });
         } else if (next.type === 'delta') {
           const last = state.messages[state.messages.length - 1];
           batch = Boolean(last?.content);
           if (last?.role === 'assistant') last.content += String(payload.text || '');
-          if (!state.progress || state.progress.phase !== 'output') mergeProgress(state, { phase: 'output', status: 'running', message: '模型输出中…' });
+          if (!state.progress || state.progress.phase !== 'output') mergeProgress(state, { phase: 'output', status: 'running', message: tr('模型输出中…', 'Generating response…') });
         } else if (next.type === 'done') {
           state.historyLoading = false;
           state.status = 'completed'; state.activeRunId = null; state.progress = null; state.attachVersion++;
           const last = state.messages[state.messages.length - 1]; if (last?.role === 'assistant') last.status = 'complete';
         } else if (next.type === 'stopped' || next.type === 'error' || next.type === 'interrupted') {
           state.historyLoading = false;
-          state.error = next.type === 'stopped' ? null : payload.message || (next.type === 'interrupted' ? '服务中断，已保留部分回答' : '生成失败，已保留部分回答');
+          state.error = next.type === 'stopped' ? null : payload.message || (next.type === 'interrupted' ? tr('服务中断，已保留部分回答', 'Service interrupted — partial answer kept') : tr('生成失败，已保留部分回答', 'Generation failed — partial answer kept'));
           state.status = next.type; state.activeRunId = null; state.progress = null; state.attachVersion++;
           const last = state.messages[state.messages.length - 1]; if (last?.role === 'assistant') last.status = next.type;
         }
@@ -174,7 +176,7 @@ export function createConversationClient(api: Api) {
     const assistantMessage: Message = { role: 'assistant', content: '', status: 'partial' };
     state.messages.push({ role: 'user', content: input.question }, assistantMessage);
     state.status = 'running';
-    state.progress = { phase: 'submit', status: 'running', message: '正在提交请求…', startedAt: Date.now() };
+    state.progress = { phase: 'submit', status: 'running', message: tr('正在提交请求…', 'Submitting request…'), startedAt: Date.now() };
     state.toolUses = [];
     notify(state);
     let result;
@@ -182,7 +184,7 @@ export function createConversationClient(api: Api) {
       result = await api.start(conversationId, input);
     } catch (error) {
       if (state.requestVersion === requestVersion) {
-        state.status = 'error'; state.activeRunId = null; state.progress = null; state.error = error instanceof Error ? error.message : '发送失败';
+        state.status = 'error'; state.activeRunId = null; state.progress = null; state.error = error instanceof Error ? error.message : tr('发送失败', 'Failed to send');
         assistantMessage.status = 'error'; notify(state);
       }
       throw error;
@@ -195,7 +197,7 @@ export function createConversationClient(api: Api) {
     }
     state.activeRunId = result.runId;
     state.status = result.status;
-    state.progress = { phase: 'queue', status: 'running', message: result.status === 'queued' ? '请求已接收，等待处理…' : '请求已接收，正在分析…', startedAt: Date.now() };
+    state.progress = { phase: 'queue', status: 'running', message: result.status === 'queued' ? tr('请求已接收，等待处理…', 'Request queued…') : tr('请求已接收，正在分析…', 'Request received, analyzing…'), startedAt: Date.now() };
     state.lastSeq = 0;
     state.pending.clear();
     notify(state);

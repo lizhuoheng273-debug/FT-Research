@@ -6,10 +6,11 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import chat
 import glm_config
+from i18n_translate import TERMS, has_cjk
 from market_review import BEIJING, PROMPT_VERSION, REVIEW_CACHE_DIR, REVIEW_FILE_LOCK, snapshot_hash
 
 
@@ -29,7 +30,33 @@ def brief_ready(snapshot: dict[str, Any]) -> bool:
     )
 
 
-def build_brief_context(snapshot: dict[str, Any]) -> str:
+def build_brief_context(snapshot: dict[str, Any], lang: Literal["zh", "en"] = "zh") -> str:
+    if lang == "en":
+        def metric_rows(rows, fields):
+            return [
+                {key: TERMS.get(value, value) if isinstance(value := row.get(key), str) else value for key in fields}
+                for row in rows
+            ]
+
+        sectors = snapshot.get("sectors") or []
+        objective = {
+            "tradingDate": snapshot.get("tradingDate"),
+            "indices": metric_rows((snapshot.get("indices") or [])[:4], ("name", "price", "changePct")),
+            "breadth": {key: (snapshot.get("breadth") or {}).get(key) for key in ("up", "down", "upRatio", "downRatio")},
+            "liquidity": snapshot.get("liquidity"),
+            "sectorFlows": metric_rows(sectors[:5] + sectors[-5:], ("name", "net", "pct")),
+            "shortTermSentiment": snapshot.get("shortTermEmotion"),
+            "turnoverLeaders": (snapshot.get("turnoverTop") or [])[:5],
+        }
+        gaps = [key for key in ("indices", "breadth", "liquidity", "shortTermEmotion", "turnoverTop", "sectors") if not snapshot.get(key)]
+        return (
+            "Use only the objective market data below. The sector net flow figures are in units of RMB 100 million.\n"
+            f"{json.dumps(objective, ensure_ascii=False)}\n"
+            "Cover index performance and divergence, market breadth, turnover changes, and sector rotation. "
+            "Distinguish facts from inference. Avoid inventing figures, drivers, stocks, or forecasts. Give no trading advice. "
+            "When useful, describe one concrete observation that would corroborate the reading.\n"
+            f"Data gaps: {', '.join(gaps) or 'None'}\n"
+        )
     objective = {
         "交易日": snapshot.get("tradingDate"),
         "指数": [{"名称": row.get("name"), "价格": row.get("price"), "涨跌幅": row.get("changePct")} for row in (snapshot.get("indices") or [])[:4]],
@@ -53,9 +80,16 @@ def build_brief_context(snapshot: dict[str, Any]) -> str:
     )
 
 
-def build_brief_prompt(snapshot: dict[str, Any]) -> str:
+def build_brief_prompt(snapshot: dict[str, Any], lang: Literal["zh", "en"] = "zh") -> str:
     # Keep data and framework keywords out of the question: scope routing must
     # not mistake a market-wide snapshot containing stock names for stock research.
+    if lang == "en":
+        return (
+            "Write an objective post-close market review for a general audience in 180–260 words of natural, "
+            "concise financial English. Lead with a one-sentence summary and explain the key data in two or three "
+            "short paragraphs. Omit missing information, headings, word counts, and editorial notes. "
+            "Label uncertainty in plain English and end with a complete sentence."
+        )
     return ("请按市场复盘框架复盘今天的行情，写成面向普通读者的盘后简述。"
             "正文不超过400字，建议250至380字，分2至3个短段落。先用一句话概括，再结合上下文的关键数据解释。"
             "缺失的信息不要猜测或凑齐；不输出标题、字数统计、模板说明或括号中的自我评价。"
@@ -77,11 +111,13 @@ def _clean_text(value: Any) -> str:
 class MarketReviewBriefService:
     def __init__(self, cache_dir: Path | None = None, now_fn: Callable[[], datetime] | None = None,
                  llm_call: Callable[[str], Any] | None = None,
-                 config_loader: Callable[[], dict[str, str]] | None = None):
+                 config_loader: Callable[[], dict[str, str]] | None = None,
+                 lang: Literal["zh", "en"] = "zh"):
         self.cache_dir = Path(cache_dir or REVIEW_CACHE_DIR)
         self.now_fn = now_fn or (lambda: datetime.now(BEIJING))
         self.llm_call = llm_call
         self.config_loader = config_loader or glm_config.load_glm_config
+        self.lang = lang
 
     def _path(self, trading_date: str) -> Path:
         return self.cache_dir / f"{trading_date}.json"
@@ -93,23 +129,29 @@ class MarketReviewBriefService:
         except (OSError, ValueError):
             return {}
 
-    def _write(self, trading_date: str, snapshot: dict[str, Any], brief: dict[str, Any]) -> None:
+    def _write(self, trading_date: str, snapshot: dict[str, Any], brief: dict[str, Any], field: str = "brief") -> None:
         with REVIEW_FILE_LOCK:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             existing = self._read(trading_date)
             latest = existing.get("review") or {}
             base = latest if (latest.get("generatedAt") or "") > (snapshot.get("generatedAt") or "") else snapshot
-            review = {**base, "brief": brief}
+            review = {**base, field: brief}
+            other = "brief" if field == "briefEn" else "briefEn"
+            if other in latest or other in existing:
+                review[other] = latest.get(other) or existing.get(other)
             payload = {"savedAt": brief.get("lastAttemptAt") or brief.get("generatedAt"), "review": review}
             temp = self._path(trading_date).with_suffix(".tmp")
             temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             temp.replace(self._path(trading_date))
 
-    def generate(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+    def generate(self, snapshot: dict[str, Any], lang: Literal["zh", "en"] | None = None) -> dict[str, Any]:
+        lang = self.lang if lang is None else lang
+        english = lang == "en"
+        field = "briefEn" if english else "brief"
         trading_date = str(snapshot.get("tradingDate") or _now(self.now_fn()).date().isoformat())
         current_hash = snapshot_hash(snapshot)
         existing = self._read(trading_date)
-        previous = existing.get("brief") or (existing.get("review") or {}).get("brief") or {}
+        previous = existing.get(field) or (existing.get("review") or {}).get(field) or {}
         if (
             previous.get("status") == "generated"
             and previous.get("snapshotHash") == current_hash
@@ -133,13 +175,14 @@ class MarketReviewBriefService:
         if not brief_ready(snapshot):
             result = {"text": "", "status": "missing", "generatedAt": None, "lastAttemptAt": attempted_at,
                       "snapshotHash": current_hash, "promptVersion": PROMPT_VERSION}
-            self._write(trading_date, snapshot, result)
+            self._write(trading_date, snapshot, result, field)
             return result
 
-        prompt = build_brief_prompt(snapshot)
+        prompt = build_brief_prompt(snapshot, lang)
+        context = build_brief_context(snapshot, lang)
         try:
             if self.llm_call is not None:
-                raw = self.llm_call(prompt + "\n" + build_brief_context(snapshot))
+                raw = self.llm_call(prompt + "\n" + context)
             else:
                 cfg = self.config_loader()
                 if not cfg.get("apiKey"):
@@ -147,21 +190,23 @@ class MarketReviewBriefService:
                 raw = chat.run_chat_context_only(
                     cfg,
                     [{"role": "user", "content": prompt}],
-                    context=build_brief_context(snapshot),
+                    context=context,
                     analysis_scope="market",
+                    **({"lang": "en"} if english else {}),
                 ).get("content", "")
-            text = _clean_text(raw)
-            if not text:
+            text = str(raw or "").strip() if english else _clean_text(raw)
+            if not text or (english and has_cjk(text)):
                 raise RuntimeError("模型未返回简述")
             result = {"text": text, "status": "generated", "generatedAt": attempted_at, "lastAttemptAt": attempted_at,
                       "snapshotHash": current_hash, "promptVersion": PROMPT_VERSION}
         except Exception as exc:  # noqa: BLE001 — model outage must not erase objective review
+            error = "The English market brief is temporarily unavailable." if english else str(exc)[:160]
             if previous.get("status") == "generated" and previous.get("text"):
                 result = {**previous, "lastAttemptAt": attempted_at, "lastAttemptStatus": "unavailable",
-                          "lastAttemptHash": current_hash, "lastError": str(exc)[:160]}
+                          "lastAttemptHash": current_hash, "lastError": error}
             else:
                 result = {"text": "", "status": "unavailable", "generatedAt": None, "lastAttemptAt": attempted_at,
                           "lastAttemptStatus": "unavailable", "lastAttemptHash": current_hash,
-                          "lastError": str(exc)[:160], "snapshotHash": "", "promptVersion": PROMPT_VERSION}
-        self._write(trading_date, snapshot, result)
+                          "lastError": error, "snapshotHash": "", "promptVersion": PROMPT_VERSION}
+        self._write(trading_date, snapshot, result, field)
         return result

@@ -5,10 +5,17 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from ai_limits import LimitExceeded
+from i18n_messages import english_message
 from session_store import RUN_TERMINAL, NotFound
 from stream_runtime import buffered_events
 
 log = logging.getLogger(__name__)
+
+
+def _run_message(context, message: str) -> str:
+    if context.get("_lang") == "en":
+        return english_message(message, "The task could not be completed.")
+    return message
 
 
 class RunControl:
@@ -79,10 +86,10 @@ class RunManager:
         try:
             self.limits.reserve_question(principal)
         except LimitExceeded:
-            self.store.finish_run(run["id"], "failed", {"code": "question_limit", "message": "本次访客体验的提问额度已用尽"})
+            self.store.finish_run(run["id"], "failed", {"code": "question_limit", "message": _run_message(context, "本次访客体验的提问额度已用尽")})
             raise
         if not self.slots.acquire(blocking=False):
-            self.store.finish_run(run["id"], "failed", {"code": "queue_full", "message": "任务队列已满"})
+            self.store.finish_run(run["id"], "failed", {"code": "queue_full", "message": _run_message(context, "任务队列已满")})
             raise LimitExceeded("任务队列已满")
         control = RunControl(lambda: self.limits.reserve(principal, ip, run["id"]))
         with self.lock:
@@ -93,8 +100,17 @@ class RunManager:
 
     def _execute(self, principal, run_id: str, control: RunControl, ip: str = "unknown") -> None:
         stream = None
+        context = {}
+
+        def finish(status, message, code=None):
+            payload = {"message": _run_message(context, message)}
+            if code is not None:
+                payload["code"] = code
+            self.store.finish_run(run_id, status, payload)
+
         try:
             run = self.store.run_for_principal(principal, run_id)
+            context = run.get("context") or {}
             self.limits.reserve(principal, ip, run_id)
             if not self.store.transition_run(run_id, "queued", "running"):
                 return
@@ -104,7 +120,7 @@ class RunManager:
                     break
                 if self.clock() >= run["deadline"]:
                     control.cancel()
-                    self.store.finish_run(run_id, "failed", {"code": "deadline", "message": "本次分析已达时限，已保留部分回答"})
+                    finish("failed", "本次分析已达时限，已保留部分回答", "deadline")
                     return
                 event_type = str(event.get("type", "error"))
                 payload = dict(event.get("payload") or {})
@@ -115,16 +131,16 @@ class RunManager:
                     self.store.finish_run(run_id, status, payload)
                     return
                 self.store.append_event(run_id, event_type, payload)
-            self.store.finish_run(run_id, "stopped" if control.cancelled else "failed",
-                                  {"message": "已停止" if control.cancelled else "模型流意外中断，已保留部分回答"})
+            finish("stopped" if control.cancelled else "failed",
+                   "已停止" if control.cancelled else "模型流意外中断，已保留部分回答")
         except LimitExceeded as exc:
-            self.store.finish_run(run_id, "failed", {"code": "limit", "message": str(exc)})
+            finish("failed", str(exc), "limit")
         except TimeoutError:
             control.cancel()
-            self.store.finish_run(run_id, "failed", {"code": "deadline", "message": "分析已达总时限，已保留部分回答"})
+            finish("failed", "分析已达总时限，已保留部分回答", "deadline")
         except Exception as exc:
             log.warning("AI run %s failed (%s)", run_id, type(exc).__name__)
-            self.store.finish_run(run_id, "failed", {"code": "runner_error", "message": "模型服务连接中断，已保留部分回答"})
+            finish("failed", "模型服务连接中断，已保留部分回答", "runner_error")
         finally:
             try:
                 if stream is not None and hasattr(stream, "close"):
@@ -143,7 +159,8 @@ class RunManager:
             control = self.controls.get(run_id)
             if control:
                 control.cancel()
-        return self.store.finish_run(run_id, "stopped", {"message": "已停止，已保留部分回答"}) or self.store.run_for_principal(principal, run_id)["status"] == "stopped"
+        message = _run_message(run.get("context") or {}, "已停止，已保留部分回答")
+        return self.store.finish_run(run_id, "stopped", {"message": message}) or self.store.run_for_principal(principal, run_id)["status"] == "stopped"
 
     def purge_guest(self, principal_id: str) -> None:
         with self.lock:

@@ -4,6 +4,7 @@
 import { ApiError } from "@/lib/api";
 import { loadLlm } from "@/lib/llm";
 import { streamNdjson, type NdjsonEvent } from "@/lib/ndjson";
+import { getCurrentLang, tr } from "./lang.ts";
 
 export type DebateStage = "bull" | "bear" | "bull_rebut" | "bear_rebut" | "referee";
 
@@ -15,12 +16,6 @@ export interface DebateHandlers {
   onDelta?: (stage: DebateStage, text: string) => void;
   onStageDone?: (stage: DebateStage, label: string, content: string, failed?: boolean) => void;
   onError?: (message: string, stage?: DebateStage) => void;
-}
-
-function requireLlm() {
-  const llm = loadLlm();
-  if (!llm) throw new ApiError("尚未接入 AI，请先在「接入 AI」里配置", 400);
-  return llm;
 }
 
 function dispatchDebate(ev: NdjsonEvent, h: DebateHandlers) {
@@ -58,13 +53,13 @@ export async function debateStream(
 ): Promise<void> {
   let done = false;
   let fatal = "";
-  await streamNdjson("/api/debate", { code, rounds }, (ev) => {
+  await streamNdjson("/api/debate", { code, rounds, ...(getCurrentLang() === "en" ? { lang: "en" } : {}) }, (ev) => {
     if (ev.type === "done") done = true;
     if (ev.type === "error" && !ev.stage) fatal = ev.message;
     dispatchDebate(ev, handlers);
   }, signal);
   if (fatal) throw new ApiError(fatal, 502);
-  if (!done) throw new ApiError("辩论连接中断，未收到完整结束标记，请重试", 502);
+  if (!done) throw new ApiError(tr("辩论连接中断，未收到完整结束标记，请重试", "Debate stream disconnected before completion. Please try again."), 502);
 }
 
 export interface ReflectHandlers {
@@ -81,8 +76,14 @@ export async function reflectStream(
   handlers: ReflectHandlers = {},
   signal?: AbortSignal,
 ): Promise<void> {
-  const llm = requireLlm();
-  await streamNdjson("/api/reflect", { source, title, llm }, (ev) => {
+  const llm = loadLlm();
+  const payload = {
+    source,
+    title,
+    ...(llm ? { llm } : {}),
+    ...(getCurrentLang() === "en" ? { lang: "en" } : {}),
+  };
+  await streamNdjson("/api/reflect", payload, (ev) => {
     if (ev.type === "status") handlers.onStatus?.(ev.message);
     else if (ev.type === "delta") handlers.onDelta?.(ev.text);
     else if (ev.type === "done") handlers.onDone?.(ev.content, !!ev.truncated);

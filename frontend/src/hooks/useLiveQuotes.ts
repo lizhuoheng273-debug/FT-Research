@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Quote } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 
 export const LIVE_INTERVAL_MS = 3000;   // A 股 level-1 快照粒度
 const MAX_BACKOFF_MS = 30_000;
@@ -53,6 +54,7 @@ export interface LiveQuotesState {
 }
 
 export function useLiveQuotes(codes: string[], enabled: boolean): LiveQuotesState {
+  const { lang, t } = useI18n();
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
   const [loading, setLoading] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
@@ -94,7 +96,7 @@ export function useLiveQuotes(codes: string[], enabled: boolean): LiveQuotesStat
     } catch {
       failuresRef.current += 1;
       // 第一次失败先不打扰用户（可能只是一次网络抖动），连续失败才提示
-      if (failuresRef.current >= 2) setError("行情获取失败，正在重试…");
+      if (failuresRef.current >= 2) setError(t("行情获取失败，正在重试…", "Failed to fetch quotes. Retrying…"));
       return false;
     } finally {
       inFlightRef.current = false;
@@ -107,17 +109,17 @@ export function useLiveQuotes(codes: string[], enabled: boolean): LiveQuotesStat
         void fetchRef.current?.();
       }
     }
-  }, []);
+  }, [t]);
   fetchRef.current = fetchOnce;
 
   const refresh = useCallback(() => {
     void fetchOnce();
   }, [fetchOnce]);
 
-  // 首次进入 / 自选变化：立即拉一次（与开关无关，页面总要有数据）
+  // 首次进入 / 自选变化 / 语言切换：立即拉一次（与开关无关，页面总要有数据）
   useEffect(() => {
     void fetchOnce();
-  }, [codes, fetchOnce]);
+  }, [codes, lang, fetchOnce]);
 
   // 轮询循环
   useEffect(() => {

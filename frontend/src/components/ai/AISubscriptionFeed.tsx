@@ -5,6 +5,8 @@ import { Check, Loader2, Plus, RotateCcw, Search, Trash2, X } from "lucide-react
 import { RssSortableCard, RssSortableCardOverlay } from "@/components/ai/RssSortableCard";
 import { RssTrashDialog } from "@/components/ai/RssTrashDialog";
 import { apiUrl, authHeaders } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
+import { tr } from "@/lib/lang";
 import { restoreFocusOnNextFrame } from "@/lib/rssInteractions";
 import { addCustomSubscription, customSubscriptionIds, moveSubscription, orderRssSources, readRssSubscriptionState, removeCustomSource, resetSubscriptions, restoreAllSubscriptions, restoreSubscriptions, trashSubscriptions, toggleSubscriptionFlag, writeRssSubscriptionState, type RssSource, type RssSubscriptionState } from "@/lib/rssSubscriptions";
 
@@ -21,11 +23,12 @@ interface Props {
 
 function readableError(value?: string | null) {
   if (!value) return null;
-  if (value.trim().toLowerCase() === ["not", "found"].join(" ") || /\b404\b/.test(value)) return "媒体订阅接口尚未连接，请重启本地后端后刷新。";
+  if (value.trim().toLowerCase() === ["not", "found"].join(" ") || /\b404\b/.test(value)) return tr("媒体订阅接口尚未连接，请重启本地后端后刷新。", "Media subscription API is not connected. Restart the backend and refresh.");
   return value;
 }
 
 export function AISubscriptionFeed({ sources, loading = false, error, refreshingIds = [], refreshMessages = {}, onRefreshSource, onSourcesChanged, onSubscriptionSourcesChanged }: Props) {
+  const { t } = useI18n();
   const [subscriptionState, setSubscriptionState] = useState<RssSubscriptionState>(() => readRssSubscriptionState());
   const [query, setQuery] = useState("");
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -117,9 +120,9 @@ export function AISubscriptionFeed({ sources, loading = false, error, refreshing
     try {
       const response = await fetch(apiUrl("/ai/rss/resolve"), { method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ url: addUrl.trim() }) });
       const body = await response.json();
-      if (!response.ok) throw new Error(body.detail || "RSS 地址暂不可用");
+      if (!response.ok) throw new Error(body.detail || t("RSS 地址暂不可用", "RSS feed URL is unavailable"));
       setPreviewSource(body.source as RssSource);
-    } catch (e) { setAddError(e instanceof Error ? e.message : "RSS 地址暂不可用"); }
+    } catch (e) { setAddError(e instanceof Error ? e.message : t("RSS 地址暂不可用", "RSS feed URL is unavailable")); }
     finally { setAdding(false); }
   };
   const saveRss = () => {
@@ -131,7 +134,7 @@ export function AISubscriptionFeed({ sources, loading = false, error, refreshing
   };
 
   const restore = () => {
-    if (!window.confirm("确定恢复默认 RSS 设置吗？这会重置本机排序、置顶、自定义订阅和回收站。")) return;
+    if (!window.confirm(t("确定恢复默认 RSS 设置吗？这会重置本机排序、置顶、自定义订阅和回收站。", "Reset RSS settings to default? This clears local ordering, pins, custom feeds, and the recycle bin."))) return;
     const removedSourceIds = customSubscriptionIds(subscriptionState);
     const nextState = resetSubscriptions();
     updateState(nextState);
@@ -151,32 +154,32 @@ export function AISubscriptionFeed({ sources, loading = false, error, refreshing
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">MY AI SOURCES</p>
-          <h2 id="my-ai-subscriptions" className="mt-1 text-lg font-semibold">我的 AI 科技订阅</h2>
-          <p className="mt-1 text-xs text-muted-foreground">默认展示国内媒体；排序、置顶和隐藏仅保存在本机浏览器。</p>
+          <h2 id="my-ai-subscriptions" className="mt-1 text-lg font-semibold">{t("我的 AI 科技订阅", "My AI Tech Feeds")}</h2>
+          <p className="mt-1 text-xs text-muted-foreground">{t("默认展示国内媒体；排序、置顶和隐藏仅保存在本机浏览器。", "Custom ordering, pins, and hidden feeds are saved locally in your browser.")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <label className="relative block">
-              <span className="sr-only">搜索订阅媒体</span>
+              <span className="sr-only">{t("搜索订阅媒体", "Search subscribed feeds")}</span>
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索媒体" className="h-10 w-36 rounded-full border border-border bg-input py-2 pl-8 pr-3 text-sm leading-none text-input-foreground outline-none placeholder:text-input-placeholder focus:border-primary" />
+              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("搜索媒体", "Search feeds")} className="h-10 w-36 rounded-full border border-border bg-input py-2 pl-8 pr-3 text-sm leading-none text-input-foreground outline-none placeholder:text-input-placeholder focus:border-primary" />
             </label>
-            {searchMatches.length > 0 && <div role="listbox" aria-label="匹配的订阅媒体" className="absolute right-0 z-20 mt-1 w-48 overflow-hidden rounded-lg border border-border bg-background shadow-xl">{searchMatches.map((source) => <button type="button" role="option" key={source.id} onClick={() => focusSource(source)} className="block w-full px-3 py-2 text-left text-sm hover:bg-muted/50">{source.name}</button>)}</div>}
+            {searchMatches.length > 0 && <div role="listbox" aria-label={t("匹配的订阅媒体", "Matching feeds")} className="absolute right-0 z-20 mt-1 w-48 overflow-hidden rounded-lg border border-border bg-background shadow-xl">{searchMatches.map((source) => <button type="button" role="option" key={source.id} onClick={() => focusSource(source)} className="block w-full px-3 py-2 text-left text-sm hover:bg-muted/50">{source.name}</button>)}</div>}
           </div>
-          <button type="button" onClick={openAdd} className="inline-flex h-10 items-center gap-1 rounded-full bg-primary px-4 text-sm font-medium leading-none text-primary-foreground shadow-[0_8px_20px_hsl(var(--primary)/0.2)]"><Plus className="h-4 w-4" />添加 RSS</button>
-          <button type="button" onClick={restore} className="inline-flex h-10 items-center gap-1 rounded-full border border-border px-4 text-sm leading-none text-muted-foreground hover:text-foreground"><RotateCcw className="h-4 w-4" />恢复默认</button>
+          <button type="button" onClick={openAdd} className="inline-flex h-10 items-center gap-1 rounded-full bg-primary px-4 text-sm font-medium leading-none text-primary-foreground shadow-[0_8px_20px_hsl(var(--primary)/0.2)]"><Plus className="h-4 w-4" />{t("添加 RSS", "Add RSS")}</button>
+          <button type="button" onClick={restore} className="inline-flex h-10 items-center gap-1 rounded-full border border-border px-4 text-sm leading-none text-muted-foreground hover:text-foreground"><RotateCcw className="h-4 w-4" />{t("恢复默认", "Reset")}</button>
         </div>
       </div>
 
       <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
-        <button type="button" onClick={managing ? cancelBatchManagement : beginBatchManagement} className="inline-flex h-10 items-center gap-1 rounded-full border border-border px-4 text-sm text-muted-foreground hover:text-foreground">{managing ? "退出管理" : "批量管理"}</button>
-        <button ref={trashButtonRef} type="button" onClick={openTrash} className="inline-flex h-10 items-center gap-1 rounded-full border border-border px-4 text-sm text-muted-foreground hover:text-foreground"><Trash2 className="h-4 w-4" />回收站{subscriptionState.trash.length > 0 ? `（${subscriptionState.trash.length}）` : ""}</button>
+        <button type="button" onClick={managing ? cancelBatchManagement : beginBatchManagement} className="inline-flex h-10 items-center gap-1 rounded-full border border-border px-4 text-sm text-muted-foreground hover:text-foreground">{managing ? t("退出管理", "Done") : t("批量管理", "Manage")}</button>
+        <button ref={trashButtonRef} type="button" onClick={openTrash} className="inline-flex h-10 items-center gap-1 rounded-full border border-border px-4 text-sm text-muted-foreground hover:text-foreground"><Trash2 className="h-4 w-4" />{t("回收站", "Trash")}{subscriptionState.trash.length > 0 ? t(`（${subscriptionState.trash.length}）`, ` (${subscriptionState.trash.length})`) : ""}</button>
       </div>
 
-      {showAdd && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]" onMouseDown={(event) => { if (event.target === event.currentTarget) closeAdd(); }}><div role="dialog" aria-modal="true" aria-labelledby="add-rss-title" onKeyDown={(event) => { if (event.key === "Escape") closeAdd(); }} className="max-h-[min(760px,calc(100vh-2rem))] w-full max-w-2xl overflow-y-auto rounded-[26px] border border-border bg-card p-5 shadow-2xl sm:p-7"><div className="flex items-start justify-between gap-4"><div className="flex items-center gap-3"><span className="h-8 w-1.5 rounded-full bg-primary" /><div><h2 id="add-rss-title" className="text-xl font-semibold">添加信源</h2><p className="mt-1 text-sm text-muted-foreground">验证 RSS / Atom 地址，确认预览后保存到本机。</p></div></div><button type="button" onClick={closeAdd} aria-label="关闭添加信源" className="rounded-full border border-border p-2 text-muted-foreground hover:text-foreground"><X className="h-5 w-5" /></button></div><form onSubmit={testRss} className="mt-6 space-y-4"><label className="block"><span className="mb-1.5 block text-sm font-medium">名称 <span className="text-primary">*</span></span><input value={previewSource?.name || ""} readOnly placeholder="测试连接后自动识别" className="h-11 w-full rounded-xl border border-border bg-muted/20 px-3 text-sm outline-none placeholder:text-muted-foreground/70 focus:border-primary" /></label><label className="block"><span className="mb-1.5 block text-sm font-medium">类型</span><select value="rss" disabled className="h-11 w-full appearance-none rounded-xl border border-border bg-muted/20 px-3 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-100"><option value="rss">RSS（完整订阅地址）</option></select></label><label className="block"><span className="mb-1.5 block text-sm font-medium">订阅地址 <span className="text-primary">*</span></span><input id="rss-url" type="url" required value={addUrl} onChange={(event) => { setAddUrl(event.target.value); setPreviewSource(null); }} placeholder="https://example.com/feed" className="h-11 w-full rounded-xl border border-border bg-muted/20 px-3 text-sm outline-none focus:border-primary" /><span className="mt-1.5 block text-xs text-muted-foreground">填写完整 RSS/Atom 地址，服务端会自动识别媒体名称。</span></label>{previewSource && <div className="rounded-xl border border-success/30 bg-success/5 p-3"><p className="text-sm font-medium text-success">连接成功 · 最新三条预览</p><div className="mt-2 space-y-1.5">{previewSource.items.slice(0, 3).map((item) => <p key={item.id} className="truncate text-sm text-muted-foreground">{item.title}</p>)}</div></div>}{addError && <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{addError}</p>}<div className="flex flex-wrap justify-end gap-2 border-t border-border/60 pt-5"><button type="button" onClick={closeAdd} className="h-10 rounded-full border border-border px-5 text-sm">取消</button><button type="submit" disabled={adding || !addUrl.trim()} className="h-10 rounded-full border border-primary/40 px-5 text-sm text-primary hover:bg-primary/10 disabled:opacity-40">{adding ? <><Loader2 className="mr-1 inline h-4 w-4 animate-spin" />测试中</> : "测试连接"}</button><button type="button" onClick={saveRss} disabled={!previewSource || adding} className="h-10 rounded-full bg-primary px-5 text-sm text-primary-foreground disabled:opacity-40">保存并刷新</button></div></form></div></div>}
+      {showAdd && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]" onMouseDown={(event) => { if (event.target === event.currentTarget) closeAdd(); }}><div role="dialog" aria-modal="true" aria-labelledby="add-rss-title" onKeyDown={(event) => { if (event.key === "Escape") closeAdd(); }} className="max-h-[min(760px,calc(100vh-2rem))] w-full max-w-2xl overflow-y-auto rounded-[26px] border border-border bg-card p-5 shadow-2xl sm:p-7"><div className="flex items-start justify-between gap-4"><div className="flex items-center gap-3"><span className="h-8 w-1.5 rounded-full bg-primary" /><div><h2 id="add-rss-title" className="text-xl font-semibold">{t("添加信源", "Add Feed Source")}</h2><p className="mt-1 text-sm text-muted-foreground">{t("验证 RSS / Atom 地址，确认预览后保存到本机。", "Verify an RSS / Atom feed URL, preview it, and save locally.")}</p></div></div><button type="button" onClick={closeAdd} aria-label={t("关闭添加信源", "Close add feed dialog")} className="rounded-full border border-border p-2 text-muted-foreground hover:text-foreground"><X className="h-5 w-5" /></button></div><form onSubmit={testRss} className="mt-6 space-y-4"><label className="block"><span className="mb-1.5 block text-sm font-medium">{t("名称", "Name")} <span className="text-primary">*</span></span><input value={previewSource?.name || ""} readOnly placeholder={t("测试连接后自动识别", "Auto-detected after testing connection")} className="h-11 w-full rounded-xl border border-border bg-muted/20 px-3 text-sm outline-none placeholder:text-muted-foreground/70 focus:border-primary" /></label><label className="block"><span className="mb-1.5 block text-sm font-medium">{t("类型", "Type")}</span><select value="rss" disabled className="h-11 w-full appearance-none rounded-xl border border-border bg-muted/20 px-3 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-100"><option value="rss">{t("RSS（完整订阅地址）", "RSS (Full Feed URL)")}</option></select></label><label className="block"><span className="mb-1.5 block text-sm font-medium">{t("订阅地址", "Feed URL")} <span className="text-primary">*</span></span><input id="rss-url" type="url" required value={addUrl} onChange={(event) => { setAddUrl(event.target.value); setPreviewSource(null); }} placeholder="https://example.com/feed" className="h-11 w-full rounded-xl border border-border bg-muted/20 px-3 text-sm outline-none focus:border-primary" /><span className="mt-1.5 block text-xs text-muted-foreground">{t("填写完整 RSS/Atom 地址，服务端会自动识别媒体名称。", "Enter the full RSS/Atom URL; the server will automatically detect the publication name.")}</span></label>{previewSource && <div className="rounded-xl border border-success/30 bg-success/5 p-3"><p className="text-sm font-medium text-success">{t("连接成功 · 最新三条预览", "Connected · Latest 3 items")}</p><div className="mt-2 space-y-1.5">{previewSource.items.slice(0, 3).map((item) => <p key={item.id} className="truncate text-sm text-muted-foreground">{item.title}</p>)}</div></div>}{addError && <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{addError}</p>}<div className="flex flex-wrap justify-end gap-2 border-t border-border/60 pt-5"><button type="button" onClick={closeAdd} className="h-10 rounded-full border border-border px-5 text-sm">{t("取消", "Cancel")}</button><button type="submit" disabled={adding || !addUrl.trim()} className="h-10 rounded-full border border-primary/40 px-5 text-sm text-primary hover:bg-primary/10 disabled:opacity-40">{adding ? <><Loader2 className="mr-1 inline h-4 w-4 animate-spin" />{t("测试中", "Testing…")}</> : t("测试连接", "Test Feed")}</button><button type="button" onClick={saveRss} disabled={!previewSource || adding} className="h-10 rounded-full bg-primary px-5 text-sm text-primary-foreground disabled:opacity-40">{t("保存并刷新", "Save & Refresh")}</button></div></form></div></div>}
 
       {feedError && <p className="mb-3 rounded-xl border border-warning/40 bg-warning/5 p-3 text-sm text-muted-foreground">{feedError}</p>}
-      {loading ? <div className="space-y-3" aria-label="正在加载媒体订阅"><div className="h-36 animate-pulse rounded-xl bg-muted/40" /><div className="h-36 animate-pulse rounded-xl bg-muted/40" /></div> : filtered.length === 0 ? <div className="rounded-xl border border-dashed border-border p-6 text-sm text-muted-foreground"><p>{feedError ? "暂时没有载入媒体内容。" : "没有匹配的订阅媒体。"}</p><button type="button" onClick={openAdd} className="mt-3 text-primary hover:underline">添加一个 RSS 信源</button></div> : (
+      {loading ? <div className="space-y-3" aria-label={t("正在加载媒体订阅", "Loading media subscriptions")}><div className="h-36 animate-pulse rounded-xl bg-muted/40" /><div className="h-36 animate-pulse rounded-xl bg-muted/40" /></div> : filtered.length === 0 ? <div className="rounded-xl border border-dashed border-border p-6 text-sm text-muted-foreground"><p>{feedError ? t("暂时没有载入媒体内容。", "No media articles loaded yet.") : t("没有匹配的订阅媒体。", "No matching subscribed feeds.")}</p><button type="button" onClick={openAdd} className="mt-3 text-primary hover:underline">{t("添加一个 RSS 信源", "Add an RSS source")}</button></div> : (
         <DndContext sensors={sensors} collisionDetection={closestCenter} autoScroll={activeId !== null} onDragStart={handleDragStart} onDragCancel={handleDragCancel} onDragEnd={handleDragEnd}>
           <SortableContext items={filtered.map((source) => source.id)} strategy={verticalListSortingStrategy}>
             <div className="space-y-3">
@@ -187,10 +190,10 @@ export function AISubscriptionFeed({ sources, loading = false, error, refreshing
         </DndContext>
       )}
 
-      {managing && <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border/80 bg-background/95 px-4 py-3 shadow-[0_-8px_30px_hsl(var(--foreground)/0.08)] backdrop-blur sm:px-6"><div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3"><span className="text-sm text-muted-foreground">已选择 {selectedIds.length} 个订阅</span><div className="flex flex-wrap items-center gap-2"><button type="button" onClick={cancelBatchManagement} className="h-10 rounded-full border border-border px-4 text-sm">取消</button><button type="button" onClick={moveSelectedToTrash} disabled={selectedIds.length === 0} className="h-10 rounded-full bg-destructive px-4 text-sm text-destructive-foreground disabled:cursor-not-allowed disabled:opacity-40">移入回收站</button></div></div></div>}
+      {managing && <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border/80 bg-background/95 px-4 py-3 shadow-[0_-8px_30px_hsl(var(--foreground)/0.08)] backdrop-blur sm:px-6"><div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3"><span className="text-sm text-muted-foreground">{t(`已选择 ${selectedIds.length} 个订阅`, `${selectedIds.length} selected`)}</span><div className="flex flex-wrap items-center gap-2"><button type="button" onClick={cancelBatchManagement} className="h-10 rounded-full border border-border px-4 text-sm">{t("取消", "Cancel")}</button><button type="button" onClick={moveSelectedToTrash} disabled={selectedIds.length === 0} className="h-10 rounded-full bg-destructive px-4 text-sm text-destructive-foreground disabled:cursor-not-allowed disabled:opacity-40">{t("移入回收站", "Move to Trash")}</button></div></div></div>}
       <RssTrashDialog open={trashOpen} entries={subscriptionState.trash} sources={sources} selectedIds={trashSelectedIds} onSelectedIdsChange={setTrashSelectedIds} onClose={closeTrash} onRestoreSelected={restoreSelectedTrash} onRestoreAll={restoreAllTrash} />
-      {query && filtered.length === 1 && <button type="button" onClick={() => { setQuery(""); setHighlightedId(null); }} className="mt-2 text-xs text-muted-foreground hover:text-foreground"><X className="mr-1 inline h-3 w-3" />清除搜索</button>}
-      <p className="mt-3 text-xs text-muted-foreground"><Check className="mr-1 inline h-3 w-3 text-success" />{managing ? "批量管理中：勾选需要移入回收站的订阅。" : "拖动卡片头部或空白区域可排序；也可使用每张卡片的上移/下移按钮。"}</p>
+      {query && filtered.length === 1 && <button type="button" onClick={() => { setQuery(""); setHighlightedId(null); }} className="mt-2 text-xs text-muted-foreground hover:text-foreground"><X className="mr-1 inline h-3 w-3" />{t("清除搜索", "Clear search")}</button>}
+      <p className="mt-3 text-xs text-muted-foreground"><Check className="mr-1 inline h-3 w-3 text-success" />{managing ? t("批量管理中：勾选需要移入回收站的订阅。", "Batch mode: select feeds to move to Trash.") : t("拖动卡片头部或空白区域可排序；也可使用每张卡片的上移/下移按钮。", "Drag a card to reorder, or use the up/down buttons on each card.")}</p>
     </section>
   );
 }

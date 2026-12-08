@@ -7,11 +7,12 @@ import { GlassCard } from "@/components/ui/GlassCard";
 import { useAiChatSession } from "@/hooks/useAiChatSession";
 import { api, type AiStatus, type FinancialCalendarResponse, type FinancialDailyEdition, type FinancialHotRankItem, type FinancialNewsItem, type FinancialReportDetail, type FinancialTrackedEvent, type MarketReview, type Quote } from "@/lib/api";
 import { buildFinanceAiKey, type FinanceAiSource } from "@/lib/financeAi";
+import { useI18n } from "@/lib/i18n";
 import { loadWatch } from "@/lib/watchlist";
 import { cn } from "@/lib/utils";
 
 const SOURCES: FinanceAiSource[] = ["review", "news", "watchlist", "index", "stock", "stock-panel", "news-story", "news-event"];
-const suggestions: Record<FinanceAiSource, string[]> = {
+const suggestionsZh: Record<FinanceAiSource, string[]> = {
   review: ["今天盘面最重要的矛盾是什么", "指数和宽度是否背离", "列出明天需要验证的信号"],
   news: ["今天金融日报最重要的主线是什么", "这些资讯如何影响相关市场", "哪些结论还需要官方数据核实"],
   watchlist: ["帮我按风险分组自选股", "哪些数据最值得补充", "列出逐只验证清单"],
@@ -20,6 +21,16 @@ const suggestions: Record<FinanceAiSource, string[]> = {
   "stock-panel": ["总结当前分类的关键变化", "有哪些风险点", "给我一份验证清单"],
   "news-story": ["这件事为什么重要", "按时间梳理同事件后续报道", "涉及哪些行业和公司"],
   "news-event": ["按时间梳理这件事的关键转折点", "哪些信息已兑现、哪些还在观察期", "后续需要盯紧哪些官方日程或数据"],
+};
+const suggestionsEn: Record<FinanceAiSource, string[]> = {
+  review: ["What is the key tension in today's market?", "Are indices diverging from market breadth?", "List signals to watch tomorrow"],
+  news: ["What are the main themes in today's Financial Daily?", "How might these stories impact markets?", "Which claims still need official data confirmation?"],
+  watchlist: ["Group my watchlist by risk profile", "What missing data should I check next?", "Create a stock-by-stock verification checklist"],
+  index: ["How does this index trend look?", "What do volume and volatility signal?", "List factors to verify next"],
+  stock: ["Build a research framework for this stock", "What needs verification in current valuation?", "List key thesis-breaking risks"],
+  "stock-panel": ["Summarize the key changes in this tab", "What are the main risk points?", "Give me a verification checklist"],
+  "news-story": ["Why does this story matter?", "Walk through the follow-up coverage timeline", "Which industries and companies are exposed?"],
+  "news-event": ["Outline the turning points of this event", "What is confirmed vs still unfolding?", "Which upcoming data releases or events matter most?"],
 };
 
 function parseSource(value: string | null): FinanceAiSource {
@@ -100,13 +111,14 @@ export function FinanceAiWorkspace() {
   const route = useParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const { lang, isEn, t } = useI18n();
   const source = parseSource(params.get("source") || (route.code ? "stock" : "news"));
   const code = params.get("code") || route.code || "";
   const panel = params.get("panel") || "overview";
   const eventId = params.get("eventId") || "";
   const conversationId = params.get("conversationId") || undefined;
   const date = params.get("date") || "";
-  const requestKey = JSON.stringify([source, code, panel, eventId, date]);
+  const requestKey = JSON.stringify([source, code, panel, eventId, date, lang]);
   const requestVersion = useRef(0);
   const [loaded, setLoaded] = useState<{ key: string; data: unknown } | null>(null);
   const payload = loaded?.key === requestKey ? loaded.data : null;
@@ -128,16 +140,16 @@ export function FinanceAiWorkspace() {
     else if (source === "news-story") {
       request = eventId
         ? api.financialNewsReportDetail(eventId).catch(() => api.financialNewsEvent(eventId))
-        : Promise.reject(new Error("缺少资讯报道编号"));
+        : Promise.reject(new Error(t("缺少资讯报道编号", "Missing article ID")));
     }
     else if (source === "news-event") {
-      request = eventId ? api.financialNewsTrackedEvent(eventId) : Promise.reject(new Error("缺少事件脉络编号"));
+      request = eventId ? api.financialNewsTrackedEvent(eventId) : Promise.reject(new Error(t("缺少事件脉络编号", "Missing event ID")));
     }
     else if (source === "index") request = api.marketChart("index", code, "daily");
     else if (source === "stock" || source === "stock-panel") request = api.quote(code);
     else { const codes = loadWatch(); request = codes.length ? api.quote(codes.join(",")) : Promise.resolve({}); }
     request.then(data => { if (version === requestVersion.current) setLoaded({ key: requestKey, data }); })
-      .catch(reason => { if (version === requestVersion.current) setError(reason instanceof Error ? reason.message : "上下文暂不可用"); })
+      .catch(reason => { if (version === requestVersion.current) setError(reason instanceof Error ? reason.message : t("上下文暂不可用", "Context unavailable")); })
       .finally(() => { if (version === requestVersion.current) setLoading(false); });
   };
   useEffect(() => { load(); return () => { requestVersion.current++; }; }, [requestKey]);
@@ -148,12 +160,13 @@ export function FinanceAiWorkspace() {
   const conversationKey = buildFinanceAiKey(source, { code, panel, eventId, date: reviewDate });
   const session = useAiChatSession({ conversationKey, conversationId, context, contextReady: !loading && !error && loaded?.key === requestKey, analysisScope: scopeFor(source), source: { type: source, code, panel, eventId, date: reviewDate } });
   const stateFrom = (location.state as { from?: string } | null)?.from;
-  const title = source === "review" ? "每日复盘 AI" : source === "news" ? "金融日报 AI" : source === "news-story" ? "资讯详情 AI" : source === "news-event" ? "事件脉络 AI" : source === "watchlist" ? "自选股 AI" : source === "index" ? "指数研究 AI" : source === "stock-panel" ? `${code} · ${panel} AI` : `${code} · 个股 AI`;
+  const title = source === "review" ? t("每日复盘 AI", "Market Review AI") : source === "news" ? t("金融日报 AI", "Financial Daily AI") : source === "news-story" ? t("资讯详情 AI", "Article AI") : source === "news-event" ? t("事件脉络 AI", "Event Tracker AI") : source === "watchlist" ? t("自选股 AI", "Watchlist AI") : source === "index" ? t("指数研究 AI", "Index Research AI") : source === "stock-panel" ? `${code} · ${panel} AI` : t(`${code} · 个股 AI`, `${code} · Stock AI`);
   const returnTo = () => { if (stateFrom) navigate(stateFrom, { replace: true }); else navigate(source === "stock" || source === "stock-panel" ? `/finance/stocks/${code}` : "/finance/news", { replace: true }); };
   const startNew = () => { session.clearChat(); const next = new URLSearchParams(params); next.delete("conversationId"); navigate(`${location.pathname}${next.toString() ? `?${next}` : ""}`); };
+  const activeSuggestions = (isEn ? suggestionsEn : suggestionsZh)[source];
 
   return <div className="flex h-[calc(100dvh-1.5rem)] flex-col overflow-hidden">
-    <GlassCard glow className="mb-3 shrink-0 p-4"><div className="grid grid-cols-[auto_1fr_auto] items-center gap-3"><button type="button" onClick={returnTo} className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /><span className="hidden sm:inline">返回</span></button><div className="min-w-0 text-center"><p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-primary">Finance AI Workspace</p><h1 className="truncate text-lg font-bold sm:text-xl">{title}</h1><p className="text-xs text-muted-foreground">来源 {source}{code ? ` · ${code}` : ""}{loading ? " · 读取上下文…" : error ? " · 数据缺失" : ""}</p></div><div className="flex items-center justify-end gap-2"><div className="hidden text-right sm:block"><p className="text-xs font-medium">{aiStatus?.model || "AI 模型"}</p><p className={cn("text-[10px]", aiStatus?.configured ? "text-success" : "text-warning")}>{aiStatus ? (aiStatus.configured ? "已连接" : "尚未配置") : "读取状态…"}</p></div>{session.messages.length > 0 && <button type="button" onClick={startNew} aria-label="清空对话" title="清空对话" className="rounded-lg border border-border/70 p-2 text-muted-foreground hover:text-destructive"><Trash2 className="h-4 w-4" /></button>}<button type="button" onClick={load} disabled={loading} aria-label="刷新上下文" title="刷新上下文" className="rounded-lg border border-border/70 p-2 text-muted-foreground hover:text-primary disabled:opacity-50"><RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} /></button></div></div></GlassCard>
-    <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[15rem_minmax(0,1fr)]"><ConversationRail activeId={session.conversationId || conversationId} onNew={startNew} /><GlassCard className="flex min-h-0 min-w-0 flex-col overflow-hidden p-0"><div className="flex items-center gap-2 border-b border-border/60 px-4 py-3 text-xs text-muted-foreground"><Bot className="h-4 w-4 text-primary" /><span>流式研究对话</span><span className="ml-auto rounded-full bg-primary/10 px-2 py-0.5 text-primary">复用统一会话</span></div><AiConversation session={session} mode="workspace" placeholder="提出一个具体问题，AI 会按需调用数据…" suggestions={suggestions[source]} /></GlassCard></div>
+    <GlassCard glow className="mb-3 shrink-0 p-4"><div className="grid grid-cols-[auto_1fr_auto] items-center gap-3"><button type="button" onClick={returnTo} className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /><span className="hidden sm:inline">{t("返回", "Back")}</span></button><div className="min-w-0 text-center"><p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-primary">Finance AI Workspace</p><h1 className="truncate text-lg font-bold sm:text-xl">{title}</h1><p className="text-xs text-muted-foreground">{t("来源", "Source")} {source}{code ? ` · ${code}` : ""}{loading ? t(" · 读取上下文…", " · Loading context…") : error ? t(" · 数据缺失", " · Missing data") : ""}</p></div><div className="flex items-center justify-end gap-2"><div className="hidden text-right sm:block"><p className="text-xs font-medium">{aiStatus?.model || t("AI 模型", "AI Model")}</p><p className={cn("text-[10px]", aiStatus?.configured ? "text-success" : "text-warning")}>{aiStatus ? (aiStatus.configured ? t("已连接", "Connected") : t("尚未配置", "Not configured")) : t("读取状态…", "Checking…")}</p></div>{session.messages.length > 0 && <button type="button" onClick={startNew} aria-label={t("清空对话", "Clear chat")} title={t("清空对话", "Clear chat")} className="rounded-lg border border-border/70 p-2 text-muted-foreground hover:text-destructive"><Trash2 className="h-4 w-4" /></button>}<button type="button" onClick={load} disabled={loading} aria-label={t("刷新上下文", "Refresh context")} title={t("刷新上下文", "Refresh context")} className="rounded-lg border border-border/70 p-2 text-muted-foreground hover:text-primary disabled:opacity-50"><RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} /></button></div></div></GlassCard>
+    <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[15rem_minmax(0,1fr)]"><ConversationRail activeId={session.conversationId || conversationId} onNew={startNew} /><GlassCard className="flex min-h-0 min-w-0 flex-col overflow-hidden p-0"><div className="flex items-center gap-2 border-b border-border/60 px-4 py-3 text-xs text-muted-foreground"><Bot className="h-4 w-4 text-primary" /><span>{t("流式研究对话", "Streaming Research Chat")}</span><span className="ml-auto rounded-full bg-primary/10 px-2 py-0.5 text-primary">{t("复用统一会话", "Unified Session")}</span></div><AiConversation session={session} mode="workspace" placeholder={t("提出一个具体问题，AI 会按需调用数据…", "Ask a specific question — AI will fetch data on demand…")} suggestions={activeSuggestions} /></GlassCard></div>
   </div>;
 }

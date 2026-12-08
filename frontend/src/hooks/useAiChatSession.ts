@@ -6,6 +6,7 @@ import type { AnalysisScope, ChatMsg } from "@/lib/llm";
 import { storageGet, storageRemove, storageSet } from "@/lib/storage";
 import { defaultReasoningEffort, isReasoningEffort, readReasoningEffort, saveReasoningEffort } from "@/lib/reasoningEffort";
 import type { ReasoningEffort } from "@/lib/reasoningEffort";
+import { tr } from "@/lib/lang";
 
 export interface ToolUse { name: string; arg?: string; status?: string; message?: string; elapsedMs?: number }
 export type StoredMsg = ChatMsg & { tools?: ToolUse[]; partial?: boolean; status?: string };
@@ -139,14 +140,14 @@ export function useAiChatSession({ conversationKey, conversationId, context, ana
       if (current()) setState(client.snapshot(target));
       if (typeof window !== "undefined") window.dispatchEvent(new Event("ft-conversations-changed"));
     } catch (reason) {
-      if (current()) setError(reason instanceof Error ? reason.message : "对话失败");
+      if (current()) setError(reason instanceof Error ? reason.message : tr("对话失败", "Chat failed"));
     } finally {
       if (current()) { pending.current = false; setSubmitting(false); setPendingQuestion(""); }
     }
   };
   const stop = () => {
     epoch.current++; pending.current = false; setSubmitting(false); setPendingQuestion("");
-    if (id) void client.stop(id).catch(reason => setError(reason instanceof Error ? reason.message : "停止失败"));
+    if (id) void client.stop(id).catch(reason => setError(reason instanceof Error ? reason.message : tr("停止失败", "Failed to stop")));
   };
   const clearChat = () => {
     epoch.current++; pending.current = false;
@@ -164,7 +165,7 @@ export function useAiChatSession({ conversationKey, conversationId, context, ana
   useEffect(() => {
     if (["completed", "stopped", "error", "interrupted"].includes(state.status)) window.dispatchEvent(new Event("ft-conversations-changed"));
   }, [state.status]);
-  const progress = submitting ? { phase: "submit", status: "running", message: "正在提交请求…" } :
+  const progress = submitting ? { phase: "submit", status: "running", message: tr("正在提交请求…", "Submitting request…") } :
     state.progress ? { ...state.progress, elapsedMs: Math.max(elapsed, state.progress.elapsedMs || 0) } : null;
   const messages = pendingQuestion ? [...state.messages, { role: "user" as const, content: pendingQuestion }] : state.messages;
   const setReasoningEffort = (effort: ReasoningEffort) => {

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { RotateCcw, X } from "lucide-react";
 import { trapDialogFocus } from "@/lib/rssInteractions";
+import { useI18n } from "@/lib/i18n";
 import type { RssSource, RssTrashEntry } from "@/lib/rssSubscriptions";
 
 interface Props {
@@ -24,6 +25,7 @@ export function RssTrashDialog({
   onRestoreSelected,
   onRestoreAll,
 }: Props) {
+  const { t } = useI18n();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const sourceNames = new Map(sources.map((source) => [source.id, source.name]));
@@ -74,25 +76,25 @@ export function RssTrashDialog({
         <div className="flex items-start justify-between gap-4 border-b border-border/60 p-5 sm:p-6">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">LOCAL RECOVERY</p>
-            <h2 id="rss-trash-title" className="mt-1 text-xl font-semibold">回收站</h2>
-            <p className="mt-1 text-sm text-muted-foreground">已移除的订阅可恢复到原来的排序位置。</p>
+            <h2 id="rss-trash-title" className="mt-1 text-xl font-semibold">{t("回收站", "Recycle Bin")}</h2>
+            <p className="mt-1 text-sm text-muted-foreground">{t("已移除的订阅可恢复到原来的排序位置。", "Removed feeds can be restored to their original position.")}</p>
           </div>
-          <button ref={closeButtonRef} type="button" onClick={onClose} aria-label="关闭回收站" className="rounded-full border border-border p-2 text-muted-foreground hover:text-foreground">
+          <button ref={closeButtonRef} type="button" onClick={onClose} aria-label={t("关闭回收站", "Close recycle bin")} className="rounded-full border border-border p-2 text-muted-foreground hover:text-foreground">
             <X className="h-5 w-5" />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
           {entries.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">回收站为空。</p>
+            <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">{t("回收站为空。", "Recycle bin is empty.")}</p>
           ) : (
             <div className="space-y-2">
               {entries.map((entry) => {
                 const label = labelFor(entry);
                 return (
                   <label key={entry.id} className="flex items-center gap-3 rounded-xl border border-border/70 px-3 py-3 hover:bg-muted/30">
-                    <input type="checkbox" checked={selected.has(entry.id)} onChange={() => toggleSelected(entry.id)} aria-label={`选择${label}`} className="h-4 w-4 accent-primary" />
+                    <input type="checkbox" checked={selected.has(entry.id)} onChange={() => toggleSelected(entry.id)} aria-label={t(`选择${label}`, `Select ${label}`)} className="h-4 w-4 accent-primary" />
                     <span className="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>
-                    <span className="text-xs text-muted-foreground">{entry.kind === "custom" ? "自定义" : "默认"}</span>
+                    <span className="text-xs text-muted-foreground">{entry.kind === "custom" ? t("自定义", "Custom") : t("默认", "Default")}</span>
                   </label>
                 );
               })}
@@ -100,11 +102,11 @@ export function RssTrashDialog({
           )}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 p-5 sm:p-6">
-          <button type="button" onClick={onClose} className="h-10 rounded-full border border-border px-4 text-sm">取消</button>
+          <button type="button" onClick={onClose} className="h-10 rounded-full border border-border px-4 text-sm">{t("取消", "Cancel")}</button>
           <button type="button" onClick={onRestoreSelected} disabled={selectedIds.length === 0} className="inline-flex h-10 items-center gap-1 rounded-full border border-primary/40 px-4 text-sm text-primary disabled:opacity-40">
-            <RotateCcw className="h-4 w-4" />恢复所选
+            <RotateCcw className="h-4 w-4" />{t("恢复所选", "Restore Selected")}
           </button>
-          <button type="button" onClick={onRestoreAll} disabled={entries.length === 0} className="h-10 rounded-full bg-primary px-4 text-sm text-primary-foreground disabled:opacity-40">全部恢复</button>
+          <button type="button" onClick={onRestoreAll} disabled={entries.length === 0} className="h-10 rounded-full bg-primary px-4 text-sm text-primary-foreground disabled:opacity-40">{t("全部恢复", "Restore All")}</button>
         </div>
       </div>
     </div>

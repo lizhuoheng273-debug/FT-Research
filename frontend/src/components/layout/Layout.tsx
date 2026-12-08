@@ -9,6 +9,8 @@ import { useDarkMode } from "@/hooks/useDarkMode";
 import { storageGet, storageSet } from "@/lib/storage";
 import { AuthGate } from "@/components/auth/AuthGate";
 import { useAuth } from "@/components/auth/AuthProvider";
+import { LanguageToggle } from "@/components/ui/LanguageToggle";
+import { useI18n } from "@/lib/i18n";
 
 // 具名导入：只把 version 打进产物，不会把整个 package.json 塞进 bundle
 import { version as PKG_VERSION } from "../../../package.json";
@@ -21,17 +23,18 @@ const WEBSITE_URL = "https://vincentli-website.com/";
 const MAIL_URL = "mailto:1211798171@qq.com";
 
 const NAV = [
-  { to: "/ai/news", icon: Radar, label: "AI 热点资讯", section: "AI 板块" },
-  { to: "/ai/daily", icon: FileText, label: "AI 日报" },
-  { to: "/finance/review", icon: Activity, label: "每日复盘", section: "金融板块" },
-  { to: "/finance/news", icon: Newspaper, label: "金融日报" },
-  { to: "/finance/watchlist", icon: Star, label: "自选股" },
-  { to: "/finance/debate", icon: Swords, label: "多空辩论" },
+  { to: "/ai/news", icon: Radar, label: "AI 热点资讯", labelEn: "AI Trending", section: "AI 板块", sectionEn: "AI" },
+  { to: "/ai/daily", icon: FileText, label: "AI 日报", labelEn: "AI Daily" },
+  { to: "/finance/review", icon: Activity, label: "每日复盘", labelEn: "Market Review", section: "金融板块", sectionEn: "Finance" },
+  { to: "/finance/news", icon: Newspaper, label: "金融日报", labelEn: "Financial Daily" },
+  { to: "/finance/watchlist", icon: Star, label: "自选股", labelEn: "Watchlist" },
+  { to: "/finance/debate", icon: Swords, label: "多空辩论", labelEn: "Bull vs Bear" },
 ];
 
 export function Layout() {
   const { pathname } = useLocation();
   const { identity, signOut } = useAuth();
+  const { isEn, t } = useI18n();
   const stockAiWorkspace = /^\/finance\/stocks\/\d{6}\/ai$/.test(pathname);
   const reportPage = pathname === "/ai/daily" || pathname === "/finance/news";
   const financeNewsSection = pathname === "/finance/news" || pathname.startsWith("/finance/news/");
@@ -61,7 +64,7 @@ export function Layout() {
       {/* Sidebar */}
       <aside className={cn(
         "glass z-10 m-2 flex shrink-0 flex-col rounded-2xl transition-all duration-200",
-        collapsed ? "w-14" : reportPage ? "w-[179px]" : "w-60",
+        collapsed ? "w-14" : reportPage ? "w-[186px]" : "w-60",
       )}>
         {/* Brand */}
         <div className={cn("border-b border-border/50", collapsed ? "flex justify-center p-3" : "p-4")}>
@@ -73,19 +76,21 @@ export function Layout() {
               </span>
             )}
           </Link>
-          {!collapsed && <p className="mt-1 text-[11px] text-muted-foreground">个人 AI 投研系统 · A股/美股/港股</p>}
+          {!collapsed && <p className="mt-1 text-[11px] text-muted-foreground">{t("个人 AI 投研系统 · A股/美股/港股", "AI Research Desk · CN / US / HK")}</p>}
         </div>
 
         {/* Nav */}
         <nav className={cn("flex-1 space-y-1 overflow-auto", collapsed ? "p-1.5" : "p-2.5")}>
-          {NAV.map(({ to, icon: Icon, label, section }, index) => {
+          {NAV.map(({ to, icon: Icon, label, labelEn, section, sectionEn }, index) => {
             const active = pathname === to || pathname.startsWith(`${to}/`);
+            const displayLabel = isEn ? labelEn : label;
+            const displaySection = section ? (isEn ? sectionEn : section) : undefined;
             return (
               <div key={to}>
-                {section && !collapsed && <p className={cn("px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground/50", index > 0 && "mt-4")}>{section}</p>}
+                {displaySection && !collapsed && <p className={cn("px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground/50", index > 0 && "mt-4")}>{displaySection}</p>}
                 <Link
                   to={to}
-                  title={collapsed ? label : undefined}
+                  title={collapsed ? displayLabel : undefined}
                   className={cn(
                     "flex items-center rounded-lg text-sm transition-colors",
                     collapsed ? "justify-center p-2.5" : "gap-2.5 px-3 py-2.5",
@@ -95,7 +100,7 @@ export function Layout() {
                   )}
                 >
                   <Icon className="h-4 w-4 shrink-0" />
-                  {!collapsed && label}
+                  {!collapsed && displayLabel}
                 </Link>
               </div>
             );
@@ -106,46 +111,48 @@ export function Layout() {
         <div className={cn("border-t border-border/50", collapsed ? "flex flex-col items-center gap-2 p-2" : "space-y-2 p-3")}>
           {collapsed ? (
             <>
-              <button onClick={toggle} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={dark ? "亮色" : "暗色"}>
+              <LanguageToggle compact />
+              <button onClick={toggle} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={dark ? t("亮色", "Light") : t("暗色", "Dark")}>
                 {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
-              <a href={WEBSITE_URL} target="_blank" rel="noreferrer" className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title="个人网站 · vincentli-website">
+              <a href={WEBSITE_URL} target="_blank" rel="noreferrer" className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={t("个人网站 · vincentli-website", "Author Website · vincentli-website")}>
                 <UserRound className="h-4 w-4" />
               </a>
-              {!compactReport && <button onClick={() => setCollapsed(false)} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title="展开">
+              {!compactReport && <button onClick={() => setCollapsed(false)} className="rounded p-1.5 text-muted-foreground transition-colors hover:text-foreground" title={t("展开", "Expand")}>
                 <ChevronsRight className="h-4 w-4" />
               </button>}
             </>
           ) : (
             <>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <button onClick={toggle} className="flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground">
                   {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                  {dark ? "亮色" : "暗色"}
+                  {dark ? t("亮色", "Light") : t("暗色", "Dark")}
                 </button>
                 <div className="flex items-center gap-2">
-                  <a href={WEBSITE_URL} target="_blank" rel="noreferrer" className="text-muted-foreground transition-colors hover:text-foreground" title="个人网站 · vincentli-website">
+                  <a href={WEBSITE_URL} target="_blank" rel="noreferrer" className="text-muted-foreground transition-colors hover:text-foreground" title={t("个人网站 · vincentli-website", "Author Website · vincentli-website")}>
                     <UserRound className="h-3.5 w-3.5" />
                   </a>
                   <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-muted-foreground transition-colors hover:text-foreground" title="GitHub">
                     <Github className="h-3.5 w-3.5" />
                   </a>
-                  <button onClick={() => setCollapsed(true)} className="rounded p-1 text-muted-foreground transition-colors hover:text-foreground" title="收起">
+                  <button onClick={() => setCollapsed(true)} className="rounded p-1 text-muted-foreground transition-colors hover:text-foreground" title={t("收起", "Collapse")}>
                     <ChevronsLeft className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
+              <LanguageToggle className="w-full justify-between" />
               <div className="flex items-center gap-1.5 text-[11px] text-primary/80">
-                <span className="text-muted-foreground/60">联系作者</span>
-                <a href={WEBSITE_URL} target="_blank" rel="noreferrer" className="transition-colors hover:text-primary">个人网站</a>
+                <span className="text-muted-foreground/60">{t("联系作者", "Contact")}</span>
+                <a href={WEBSITE_URL} target="_blank" rel="noreferrer" className="transition-colors hover:text-primary">{t("个人网站", "Website")}</a>
                 <span className="text-muted-foreground/40">·</span>
                 <a href={MAIL_URL} className="transition-colors hover:text-primary">Email</a>
               </div>
               <p className="text-[11px] leading-relaxed text-muted-foreground/60">
-                {APP_VERSION} · 不荐股 · 不预测 · 无倾向
+                {APP_VERSION} · {t("不荐股 · 不预测 · 无倾向", "No Picks · No Forecasts · Neutral")}
               </p>
               <button onClick={() => void signOut()} className="flex w-full items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground">
-                <LogOut className="h-3.5 w-3.5" />退出{identity.kind === "guest" ? "访客体验" : "管理员登录"}
+                <LogOut className="h-3.5 w-3.5" />{identity.kind === "guest" ? t("退出访客体验", "Exit Guest Mode") : t("退出管理员登录", "Sign Out")}
               </button>
             </>
           )}

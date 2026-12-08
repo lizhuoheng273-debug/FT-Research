@@ -22,7 +22,11 @@ const compiled = ts.transpileModule(disclaimerSource, {
   },
 }).outputText;
 const disclaimerModule = { exports: {} };
-new Function("require", "module", "exports", compiled)(require, disclaimerModule, disclaimerModule.exports);
+new Function("require", "module", "exports", compiled)(
+  (name) => name === "@/lib/i18n" ? { useI18n: () => ({ lang: "zh", isEn: false, setLang: () => {}, toggleLang: () => {}, t: (zh) => zh }) } : require(name),
+  disclaimerModule,
+  disclaimerModule.exports,
+);
 const { Disclaimer } = disclaimerModule.exports;
 
 function renderDisclaimer(props = {}) {

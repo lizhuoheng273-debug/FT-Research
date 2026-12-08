@@ -1,5 +1,6 @@
 import { ApiError, apiUrl } from "@/lib/api";
 import { authHeaders } from "@/lib/authClient";
+import { getCurrentLang, tr } from "./lang.ts";
 export { conversationDestination } from "@/lib/conversationDestination";
 
 export type ConversationSummary = { id: string; kind: "chat" | "debate"; title: string; source: Record<string, any>; updatedAt: number; status: string };
@@ -28,12 +29,12 @@ export function createConversationApi() {
       return response.text();
     },
     import: (sourceKey: string, messages: Array<Record<string, any>>) => jsonRequest<{ conversationId: string; imported: boolean }>("/conversations/import", "POST", { sourceKey, messages }),
-    start: (id: string, input: any) => jsonRequest<{ runId: string; status: string }>(`/conversations/${encodeURIComponent(id)}/turns`, "POST", input),
+    start: (id: string, input: any) => jsonRequest<{ runId: string; status: string }>(`/conversations/${encodeURIComponent(id)}/turns`, "POST", { ...input, lang: getCurrentLang() }),
     cancel: (runId: string) => jsonRequest<{ ok: boolean }>(`/runs/${encodeURIComponent(runId)}/cancel`, "POST"),
     events: async (runId: string, after: number, onEvent: (event: any) => void, signal: AbortSignal) => {
       const response = await fetch(apiUrl(`/runs/${encodeURIComponent(runId)}/events?after=${after}`), { credentials: "include", headers: authHeaders("GET"), signal });
       if (!response.ok) throw new ApiError(`HTTP ${response.status}`, response.status);
-      if (!response.body) throw new ApiError("后端无响应流", 502);
+      if (!response.body) throw new ApiError(tr("后端无响应流", "Backend returned an empty response stream."), 502);
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";

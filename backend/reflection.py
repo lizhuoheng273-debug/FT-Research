@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import chat
 import cli_runtime
 
@@ -34,28 +36,47 @@ REFLECT_PROMPT = """你是一名严格的**研究审计员**。下面是一段�
 """
 
 
-def run_reflection_stream(cfg: dict, source: str, title: str = ""):
+REFLECT_PROMPT_EN = """You are a rigorous financial research auditor. Audit the reasoning in the supplied analysis. Focus on its claims and evidence rather than rewriting the analysis or judging its conclusion.
+
+Address five areas and tie each one to specific claims in the source:
+1. Evidence-backed claims. Identify the claim and the concrete data it relies on.
+2. Unsupported claims. Identify assumptions, analogies, intuition, or sentiment that are presented as facts.
+3. Data-use issues. Check measurement definitions, time periods, missing historical or peer comparisons, survivorship bias, and claims of causality based only on correlation. State when you find no issue.
+4. Weakest link. Identify the reasoning step most likely to fail and explain why.
+5. Verification checklist. Give three to five actionable checks. Specify the data needed, where to obtain it, and when it will be available.
+
+Write concise bullets entirely in professional English. Render any quoted Chinese claims in English. Give no investment opinions, trading recommendations, price targets, or ratings. Test plausible-sounding claims as rigorously as other claims.
+"""
+
+
+def run_reflection_stream(cfg: dict, source: str, title: str = "", lang: Literal["zh", "en"] = "zh"):
     """对一段分析做反思，yield NDJSON 事件（delta / done / error）。"""
     text = (source or "").strip()
+    english = lang == "en"
     if not text:
-        yield {"type": "error", "message": "没有可反思的内容"}
+        yield {"type": "error", "message": "There is no analysis to review." if english else "没有可反思的内容"}
         return
     truncated = len(text) > MAX_SOURCE_CHARS
     if truncated:
         text = text[:MAX_SOURCE_CHARS]
-        yield {"type": "status", "message": f"原文较长，已截取前 {MAX_SOURCE_CHARS} 字进行审计"}
+        yield {"type": "status", "message": f"The audit covers the first {MAX_SOURCE_CHARS} characters." if english else f"原文较长，已截取前 {MAX_SOURCE_CHARS} 字进行审计"}
 
     header = f"【待审分析{('：' + title) if title else ''}】\n"
+    instruction = "\n\n请开始审计。"
+    if english:
+        header = f"Analysis to audit{f': {title}' if title else ''}\n"
+        instruction = "\n\nBegin the audit."
+    prompt = REFLECT_PROMPT_EN if english else REFLECT_PROMPT
     messages = [
-        {"role": "system", "content": REFLECT_PROMPT},
-        {"role": "user", "content": header + text + "\n\n请开始审计。"},
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": header + text + instruction},
     ]
 
     provider = str(cfg.get("provider", ""))
     buf: list[str] = []
     try:
         if provider.startswith("cli-"):
-            content = cli_runtime.run_cli(provider[4:], REFLECT_PROMPT, messages[-1]["content"])
+            content = cli_runtime.run_cli(provider[4:], prompt, messages[-1]["content"])
             buf.append(content)
             yield {"type": "delta", "text": content}
         else:
@@ -66,7 +87,7 @@ def run_reflection_stream(cfg: dict, source: str, title: str = ""):
                     buf.append(piece)
                     yield {"type": "delta", "text": piece}
     except Exception as e:  # noqa: BLE001 — 运行时错误以流内事件上报
-        yield {"type": "error", "message": f"反思失败：{e}"}
+        yield {"type": "error", "message": "The research audit failed. Please try again." if english else f"反思失败：{e}"}
         return
 
     yield {"type": "done", "content": "".join(buf).strip(), "truncated": truncated}

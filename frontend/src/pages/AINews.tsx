@@ -9,6 +9,7 @@ import { apiUrl, authHeaders } from "@/lib/api";
 import { filterRssSourcesForSubscriptions, readRssSubscriptionState, removeRssSourcesById, type RssSource, type RssSubscriptionState } from "@/lib/rssSubscriptions";
 import { createRssRefresher, type RssRefreshResult } from "@/lib/rssRefresh";
 import { findStoryFallback, prefetchAiNewsStory, storyPublicId } from "@/lib/aiNewsStory";
+import { useI18n } from "@/lib/i18n";
 
 const attemptAt = (source: RssSource) => source.lastAttemptAt || source.lastSuccessAt || "";
 const mergeRssSource = (current: RssSource[], incoming: RssSource) => [
@@ -23,6 +24,7 @@ const mergeRssSources = (current: RssSource[], incoming: RssSource[]) => incomin
 
 export function AINews() {
   const navigate = useNavigate();
+  const { lang, t } = useI18n();
   const [topics, setTopics] = useState<HotFeedTopic[]>([]);
   const [items, setItems] = useState<HotFeedItem[]>([]);
   const [stale, setStale] = useState(false);
@@ -44,7 +46,7 @@ export function AINews() {
     const controller = new AbortController();
     activeLoad.current = controller;
     const isCurrent = () => activeLoad.current === controller;
-    const timeout = setTimeout(() => controller.abort(), 15000);
+    const timeout = setTimeout(() => controller.abort(), 30000);
     controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
     const headers = authHeaders();
     const read = async (path: string) => {
@@ -54,7 +56,7 @@ export function AINews() {
       return body;
     };
     const message = (error: unknown, fallback: string) => controller.signal.aborted
-      ? "请求超时，请刷新重试。" : error instanceof Error ? error.message : fallback;
+      ? t("请求超时，请刷新重试。", "Request timed out. Please refresh and try again.") : error instanceof Error ? error.message : fallback;
     setLoading(true); setError(null);
     setRssLoading(true); setRssError(null);
     const loadHot = async () => {
@@ -67,7 +69,7 @@ export function AINews() {
         setTopics((hot.items || []).sort((a: HotFeedTopic, b: HotFeedTopic) => a.rank - b.rank).slice(0, 10));
         setItems(feed.items || []);
         setStale(Boolean(hot.stale || feed.stale));
-      } catch (e) { if (isCurrent()) setError(message(e, "AI 热点资讯加载失败")); }
+      } catch (e) { if (isCurrent()) setError(message(e, t("AI 热点资讯加载失败", "Failed to load AI trending news"))); }
       finally { if (isCurrent()) setLoading(false); }
     };
     const loadRss = async () => {
@@ -79,7 +81,7 @@ export function AINews() {
           setRssSources((current) => mergeRssSources(current, incoming));
           setRssBulkRefreshing(Boolean(rssBody.refreshing));
         }
-      } catch (e) { if (isCurrent()) setRssError(message(e, "媒体订阅暂不可用")); }
+      } catch (e) { if (isCurrent()) setRssError(message(e, t("媒体订阅暂不可用", "Media subscriptions are temporarily unavailable"))); }
       finally { if (isCurrent()) setRssLoading(false); }
     };
     try { await Promise.allSettled([loadHot(), loadRss()]); }
@@ -106,8 +108,12 @@ export function AINews() {
       if (!mounted.current) return;
       if (filterRssSourcesForSubscriptions([result.source], rssSubscriptionState.current).length === 0) return;
       const message = result.outcome === "updated"
-        ? `已更新，共新增 ${result.addedCount} 条`
-        : result.outcome === "current" ? (result.source.staleReason === "content_old" ? "源站暂未提供更新的文章" : "已是最新内容") : "更新未完成，当前显示最近一次成功内容";
+        ? t(`已更新，共新增 ${result.addedCount} 条`, `Updated · ${result.addedCount} new`)
+        : result.outcome === "current"
+          ? (result.source.staleReason === "content_old"
+            ? t("源站暂未提供更新的文章", "No newer articles from upstream yet")
+            : t("已是最新内容", "Already up to date"))
+          : t("更新未完成，当前显示最近一次成功内容", "Refresh incomplete — showing last successful snapshot");
       setRssSources((current) => mergeRssSource(current, result.source));
       setRefreshMessages((current) => ({ ...current, [result.source.id]: message }));
     });
@@ -120,7 +126,7 @@ export function AINews() {
       activeLoad.current = null;
       controller?.abort();
     };
-  }, []);
+  }, [lang]);
 
   useEffect(() => {
     if (!rssBulkRefreshing) return;
@@ -130,18 +136,20 @@ export function AINews() {
         const customUrls = rssSubscriptionState.current.custom.map((source) => `urls=${encodeURIComponent(source.url)}`).join("&");
         const response = await fetch(apiUrl(`/ai/rss/sources${customUrls ? `?${customUrls}` : ""}`), { headers: authHeaders(), signal: controller.signal });
         const rssBody = await response.json();
-        if (!response.ok) throw new Error(rssBody.detail || `HTTP ${response.status}`);
+        if (!response.ok) throw new Error(bodyOrStatus(rssBody, response.status));
         if (!mounted.current) return;
         const incoming = filterRssSourcesForSubscriptions((rssBody.sources || []) as RssSource[], rssSubscriptionState.current);
         setRssSources((current) => mergeRssSources(current, incoming));
         setRssBulkRefreshing(Boolean(rssBody.refreshing));
       } catch (error) {
-        if (!controller.signal.aborted && mounted.current) setRssError(error instanceof Error ? error.message : "RSS 状态更新失败");
+        if (!controller.signal.aborted && mounted.current) setRssError(error instanceof Error ? error.message : t("RSS 状态更新失败", "Failed to check RSS refresh status"));
       }
     };
     const timer = window.setInterval(() => void poll(), 2000);
     return () => { window.clearInterval(timer); controller.abort(); };
-  }, [rssBulkRefreshing]);
+  }, [rssBulkRefreshing, lang]);
+
+  const bodyOrStatus = (body: any, status: number) => body?.detail || `HTTP ${status}`;
 
   const refreshAll = async () => {
     if (loading || rssLoading || rssBulkRefreshing) return;
@@ -155,7 +163,7 @@ export function AINews() {
       await load();
     } catch (error) {
       setRssBulkRefreshing(false);
-      setRssError(error instanceof Error ? error.message : "RSS 批量刷新失败");
+      setRssError(error instanceof Error ? error.message : t("RSS 批量刷新失败", "Bulk RSS refresh failed"));
     }
   };
 
@@ -163,18 +171,18 @@ export function AINews() {
     const refresher = rssRefresher.current;
     if (!refresher || refresher.isRefreshing(source.id)) return;
     setRefreshingIds((current) => [...current, source.id]);
-    setRefreshMessages((current) => ({ ...current, [source.id]: "正在检查更新…" }));
+    setRefreshMessages((current) => ({ ...current, [source.id]: t("正在检查更新…", "Checking for updates…") }));
     try {
       await refresher.refresh(source);
     } catch (error) {
-      if (mounted.current && filterRssSourcesForSubscriptions([source], rssSubscriptionState.current).length > 0) setRefreshMessages((current) => ({ ...current, [source.id]: error instanceof Error && /仅管理员/.test(error.message) ? "自定义订阅仅管理员可手动刷新。" : error instanceof Error && /timeout/i.test(error.message) ? "刷新超时，请稍后重试。" : "刷新失败，请稍后重试。" }));
+      if (mounted.current && filterRssSourcesForSubscriptions([source], rssSubscriptionState.current).length > 0) setRefreshMessages((current) => ({ ...current, [source.id]: error instanceof Error && /仅管理员|admin/i.test(error.message) ? t("自定义订阅仅管理员可手动刷新。", "Only admins can manually refresh custom feeds.") : error instanceof Error && /timeout/i.test(error.message) ? t("刷新超时，请稍后重试。", "Refresh timed out. Please try again.") : t("刷新失败，请稍后重试。", "Refresh failed. Please try again.") }));
     } finally {
       if (mounted.current) setRefreshingIds((current) => current.filter((id) => id !== source.id));
     }
   };
 
   const itemById = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
-  const context = topics.map((topic) => `${topic.rank}. ${topic.title}（${topic.source || "未知来源"}）`).join("\n");
+  const context = topics.map((topic) => `${topic.rank}. ${topic.title} (${topic.source || t("未知来源", "Unknown source")})`).join("\n");
   const fallbackFor = (topic: HotFeedTopic, item?: HotFeedItem) => findStoryFallback(topic, items) || item;
   const prefetchStory = (topic: HotFeedTopic, item?: HotFeedItem) => {
     const fallback = fallbackFor(topic, item);
@@ -189,12 +197,12 @@ export function AINews() {
   };
 
   return <div>
-    <PageHeader title="AI 热点资讯" subtitle="先看热点榜，再阅读我订阅的科技媒体" actions={<div className="flex items-center gap-2"><AskAiButton context={context || "暂无 AI 热点资讯"} workspaceSource="ai-news" label="AI 摘要与追问" suggestions={["今天最重要的三件事是什么？", "这些热点有哪些共同趋势？"]} /><button type="button" onClick={() => void refreshAll()} disabled={loading || rssLoading || rssBulkRefreshing} aria-busy={loading || rssLoading || rssBulkRefreshing} aria-label={loading || rssLoading || rssBulkRefreshing ? "正在刷新 AI 热点资讯及全部 RSS" : "刷新 AI 热点资讯及全部 RSS"} className="rounded-lg border border-border px-3 py-1.5 text-sm disabled:opacity-50"><RefreshCw className={`mr-1 inline h-4 w-4 ${(loading || rssLoading || rssBulkRefreshing) ? "animate-spin" : ""}`} />{loading || rssLoading || rssBulkRefreshing ? "刷新中…" : "刷新"}</button></div>} />
-    {stale && <p className="mb-3 rounded-lg border border-warning/30 bg-warning/5 p-3 text-xs text-muted-foreground">AI HOT 暂时不可用，当前显示本地缓存。</p>}
+    <PageHeader title={t("AI 热点资讯", "AI Trending News")} subtitle={t("先看热点榜，再阅读我订阅的科技媒体", "Start with trending AI topics, then browse subscribed tech media")} actions={<div className="flex items-center gap-2"><AskAiButton context={context || t("暂无 AI 热点资讯", "No AI trending news yet")} workspaceSource="ai-news" label={t("AI 摘要与追问", "Ask AI")} suggestions={lang === "en" ? ["What are the top 3 AI stories today?", "What common trends connect these topics?"] : ["今天最重要的三件事是什么？", "这些热点有哪些共同趋势？"]} /><button type="button" onClick={() => void refreshAll()} disabled={loading || rssLoading || rssBulkRefreshing} aria-busy={loading || rssLoading || rssBulkRefreshing} aria-label={loading || rssLoading || rssBulkRefreshing ? t("正在刷新 AI 热点资讯及全部 RSS", "Refreshing AI news and all RSS feeds") : t("刷新 AI 热点资讯及全部 RSS", "Refresh AI news and all RSS feeds")} className="rounded-lg border border-border px-3 py-1.5 text-sm disabled:opacity-50"><RefreshCw className={`mr-1 inline h-4 w-4 ${(loading || rssLoading || rssBulkRefreshing) ? "animate-spin" : ""}`} />{loading || rssLoading || rssBulkRefreshing ? t("刷新中…", "Refreshing…") : t("刷新", "Refresh")}</button></div>} />
+    {stale && <p className="mb-3 rounded-lg border border-warning/30 bg-warning/5 p-3 text-xs text-muted-foreground">{t("AI HOT 暂时不可用，当前显示本地缓存。", "AI HOT is temporarily unavailable. Showing cached snapshot.")}</p>}
     {error && <p className="mb-3 rounded-lg border border-destructive/30 p-3 text-sm text-destructive">{error}</p>}
     <AIHotFeed topics={topics} items={items} loading={loading} onOpenStory={openStory} onPrefetchStory={prefetchStory} showEvents={false} />
     <AISubscriptionFeed sources={rssSources} loading={rssLoading} error={rssError} refreshingIds={refreshingIds} refreshMessages={refreshMessages} onRefreshSource={refreshSource} onSourcesChanged={(source, state) => { rssSubscriptionState.current = state; setRssSources((current) => mergeRssSource(current, source)); }} onSubscriptionSourcesChanged={(state, change) => { rssSubscriptionState.current = state; const removedSourceIds = change?.removedSourceIds || []; if (removedSourceIds.length > 0) { rssRefresher.current?.invalidate(removedSourceIds); setRssSources((current) => removeRssSourcesById(current, removedSourceIds)); setRefreshMessages((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removedSourceIds.includes(id)))); setRefreshingIds((current) => current.filter((id) => !removedSourceIds.includes(id))); } void load(state); }} />
-    {!loading && topics.length === 0 && <p className="mt-4 text-sm text-muted-foreground">暂无热点资讯。</p>}
-    {itemById.size === 0 && !loading && topics.length > 0 && <p className="mt-2 text-xs text-muted-foreground">部分事件暂未返回摘要，将在详情页补充。</p>}
+    {!loading && topics.length === 0 && <p className="mt-4 text-sm text-muted-foreground">{t("暂无热点资讯。", "No trending AI stories right now.")}</p>}
+    {itemById.size === 0 && !loading && topics.length > 0 && <p className="mt-2 text-xs text-muted-foreground">{t("部分事件暂未返回摘要，将在详情页补充。", "Some topics do not have inline summaries yet and will load on the detail page.")}</p>}
   </div>;
 }

@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { AskAiButton } from "@/components/ui/AskAiButton";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { api, type FinancialTrackedEvent } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 
 type Tab = "overview" | "timeline" | "heat";
 
@@ -14,6 +15,7 @@ function safeHref(value?: string | null) {
 export function FinancialEventDetail() {
   const { storyId = "" } = useParams();
   const navigate = useNavigate();
+  const { lang, isEn, t } = useI18n();
   const [event, setEvent] = useState<FinancialTrackedEvent | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -36,7 +38,7 @@ export function FinancialEventDetail() {
       })
       .catch((reason) => {
         if (cancelled || controller.signal.aborted) return;
-        setError(reason instanceof Error ? reason.message : "事件脉络暂不可用");
+        setError(reason instanceof Error ? reason.message : t("事件脉络暂不可用", "Event tracker unavailable"));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -45,7 +47,7 @@ export function FinancialEventDetail() {
       cancelled = true;
       controller.abort();
     };
-  }, [storyId, reloadTick]);
+  }, [storyId, reloadTick, lang]);
 
   const context = useMemo(
     () =>
@@ -98,15 +100,18 @@ export function FinancialEventDetail() {
             className="inline-flex items-center gap-1.5 text-[var(--edition-muted)] transition-colors duration-150 hover:text-[var(--edition-accent)]"
           >
             <ArrowLeft className="h-4 w-4" />
-            返回
+            {t("返回", "Back")}
           </button>
           {event && (
             <AskAiButton
               context={context}
               workspaceSource="news-event"
               workspaceEventId={storyId}
-              label="带入金融 AI（含完整脉络）"
-              suggestions={[
+              label={t("带入金融 AI（含完整脉络）", "Open in Finance AI")}
+              suggestions={isEn ? [
+                "Outline the key turning points in this event timeline",
+                "Which market reactions are already priced in, and what data still needs verification?",
+              ] : [
                 "按时间脉络梳理这件事的关键转折点",
                 "哪些市场反应已被消化，后续还有哪些待验证数据？",
               ]}
@@ -119,7 +124,7 @@ export function FinancialEventDetail() {
             <span>{error}</span>
             <button type="button" onClick={load} className="inline-flex items-center gap-1 text-xs font-medium text-[var(--edition-accent)] hover:underline">
               <RefreshCw className="h-3.5 w-3.5" />
-              重试
+              {t("重试", "Retry")}
             </button>
           </div>
         )}
@@ -127,7 +132,7 @@ export function FinancialEventDetail() {
         {!event && loading ? (
           <p className="flex items-center justify-center gap-2 py-20 text-sm text-[var(--edition-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" />
-            正在加载完整事件脉络…
+            {t("正在加载完整事件脉络…", "Loading event timeline…")}
           </p>
         ) : event ? (
           <div>
@@ -139,11 +144,11 @@ export function FinancialEventDetail() {
               </div>
               <h1 className="mt-2.5 text-2xl font-black leading-[1.34] tracking-tight sm:text-[30px]">{event.title}</h1>
               <div className="mt-3 flex flex-wrap items-center gap-2.5 text-xs text-[var(--edition-muted)]">
-                <span>{event.milestones.length} 个进展节点</span>
+                <span>{t(`${event.milestones.length} 个进展节点`, `${event.milestones.length} milestones`)}</span>
                 <span className="opacity-45">·</span>
-                <span>{event.reportCount} 篇精选报道</span>
+                <span>{t(`${event.reportCount} 篇精选报道`, `${event.reportCount} reports`)}</span>
                 <span className="opacity-45">·</span>
-                <span>{event.sourceCount} 个独立来源</span>
+                <span>{t(`${event.sourceCount} 个独立来源`, `${event.sourceCount} independent sources`)}</span>
                 <span className="opacity-45">·</span>
                 <span>{event.firstReportLabel}</span>
               </div>
@@ -151,24 +156,23 @@ export function FinancialEventDetail() {
 
             <div className="mb-8 flex items-center gap-6 border-b border-[var(--edition-line)]">
               <button type="button" onClick={() => setTab("overview")} className={tabClass("overview")}>
-                事件概览
+                {t("事件概览", "Overview")}
               </button>
               <button type="button" onClick={() => setTab("timeline")} className={tabClass("timeline")}>
-                报道时间线 ({event.reports.length})
+                {t("报道时间线", "Timeline")} ({event.reports.length})
               </button>
               <button type="button" onClick={() => setTab("heat")} className={tabClass("heat")}>
-                热度趋势
+                {t("热度趋势", "Heat Trend")}
               </button>
             </div>
 
             {tab === "overview" && (
               <div className="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_250px]">
                 <div className="min-w-0 space-y-10">
-                  {/* 先了解这件事（参照 AIHOT：柔和底色 + 主题色强调 + 最新进展直达条） */}
                   <section>
                     <div className="mb-3 flex items-baseline justify-between gap-2">
-                      <h2 className="text-base font-bold">先了解这件事</h2>
-                      <span className="text-[11px] font-medium text-[var(--edition-accent)]">AI 综述</span>
+                      <h2 className="text-base font-bold">{t("先了解这件事", "Executive Summary")}</h2>
+                      <span className="text-[11px] font-medium text-[var(--edition-accent)]">{t("AI 综述", "AI Overview")}</span>
                     </div>
                     <div className="rounded-lg border border-[var(--edition-line)] bg-[var(--edition-tint)]/60 px-5 py-4">
                       <div className="space-y-3 text-[15px] leading-[1.9] text-foreground/95">
@@ -179,7 +183,7 @@ export function FinancialEventDetail() {
                       {latestMilestone && (
                         <div className="mt-4 border-t border-[var(--edition-line)] pt-3">
                           <div className="flex items-center gap-2 text-xs text-[var(--edition-muted)]">
-                            <span className="font-semibold text-[var(--edition-accent)]">最新进展</span>
+                            <span className="font-semibold text-[var(--edition-accent)]">{t("最新进展", "Latest Update")}</span>
                             <span className="font-mono">{latestMilestone.timeLabel}</span>
                           </div>
                           <Link
@@ -194,19 +198,18 @@ export function FinancialEventDetail() {
                     </div>
                   </section>
 
-                  {/* 事件进展：竖向时间轴 + 主题色当前节点圆点 + 节点报道数 */}
                   <section className="border-t border-[var(--edition-line)] pt-7">
                     <div className="mb-6 flex items-center justify-between gap-2">
                       <div>
-                        <h2 className="text-base font-bold">事件进展</h2>
-                        <p className="mt-0.5 text-xs text-[var(--edition-muted)]">{event.milestones.length} 个关键进展</p>
+                        <h2 className="text-base font-bold">{t("事件进展", "Key Milestones")}</h2>
+                        <p className="mt-0.5 text-xs text-[var(--edition-muted)]">{t(`${event.milestones.length} 个关键进展`, `${event.milestones.length} key milestones`)}</p>
                       </div>
                       <button
                         type="button"
                         onClick={() => setSortOrder((prev) => (prev === "newest" ? "oldest" : "newest"))}
                         className="rounded-md border border-[var(--edition-line)] px-2.5 py-1 text-xs text-[var(--edition-muted)] transition-colors hover:border-[var(--edition-accent)]/40 hover:text-[var(--edition-accent)]"
                       >
-                        {sortOrder === "newest" ? "最新在前 ▾" : "最早在前 ▾"}
+                        {sortOrder === "newest" ? t("最新在前 ▾", "Newest first ▾") : t("最早在前 ▾", "Oldest first ▾")}
                       </button>
                     </div>
 
@@ -227,7 +230,7 @@ export function FinancialEventDetail() {
                                 {ms.timeLabel}
                               </span>
                               <span className="opacity-45">·</span>
-                              <span>{ms.reportCount} 篇报道</span>
+                              <span>{t(`${ms.reportCount} 篇报道`, `${ms.reportCount} reports`)}</span>
                             </div>
                             <Link
                               to={`/finance/news/story/${ms.representativeReportKey}`}
@@ -239,7 +242,7 @@ export function FinancialEventDetail() {
                             {ms.reports.length > 1 && (
                               <details className="pt-1">
                                 <summary className="cursor-pointer select-none text-xs text-[var(--edition-accent)] transition-opacity hover:opacity-80">
-                                  展开同节点 {ms.reports.length} 家媒体报道 ▾
+                                  {t(`展开同节点 ${ms.reports.length} 家媒体报道 ▾`, `Show all ${ms.reports.length} outlet reports ▾`)}
                                 </summary>
                                 <div className="mt-2 space-y-1.5 border-l border-[var(--edition-line)] pl-3">
                                   {ms.reports.map((rep) => (
@@ -263,24 +266,24 @@ export function FinancialEventDetail() {
 
                 <aside className="space-y-6 border-t border-[var(--edition-line)] pt-6 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
                   <div>
-                    <h3 className="text-xs font-bold text-[var(--edition-accent)]">为什么热</h3>
+                    <h3 className="text-xs font-bold text-[var(--edition-accent)]">{t("为什么热", "Why It's Trending")}</h3>
                     <p className="mt-2 text-xs leading-6">{event.whyHot.headline}</p>
                     <p className="mt-1 text-xs leading-5 text-[var(--edition-muted)]">{event.whyHot.detail}</p>
                   </div>
                   <div className="border-t border-[var(--edition-line)] pt-5">
-                    <h3 className="text-xs font-bold text-[var(--edition-muted)]">事件记录</h3>
+                    <h3 className="text-xs font-bold text-[var(--edition-muted)]">{t("事件记录", "Event Record")}</h3>
                     <div className="mt-2.5 space-y-2 text-xs">
                       <div className="flex justify-between">
-                        <span className="text-[var(--edition-muted)]">首次报道</span>
+                        <span className="text-[var(--edition-muted)]">{t("首次报道", "First reported")}</span>
                         <span className="font-mono">{event.recordMeta.firstAt}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-[var(--edition-muted)]">最新更新</span>
+                        <span className="text-[var(--edition-muted)]">{t("最新更新", "Last updated")}</span>
                         <span className="font-mono">{event.recordMeta.latestAt}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-[var(--edition-muted)]">进展节点</span>
-                        <span className="font-mono font-medium text-[var(--edition-accent)]">{event.recordMeta.nodeCount} 个</span>
+                        <span className="text-[var(--edition-muted)]">{t("进展节点", "Milestones")}</span>
+                        <span className="font-mono font-medium text-[var(--edition-accent)]">{t(`${event.recordMeta.nodeCount} 个`, `${event.recordMeta.nodeCount}`)}</span>
                       </div>
                     </div>
                   </div>
@@ -314,7 +317,7 @@ export function FinancialEventDetail() {
                       </div>
                       <div className="flex shrink-0 items-center gap-3 text-xs">
                         <Link to={`/finance/news/story/${rep.reportKey}`} className="text-[var(--edition-accent)] hover:underline">
-                          详情
+                          {t("详情", "Details")}
                         </Link>
                         {href && (
                           <a
@@ -323,7 +326,7 @@ export function FinancialEventDetail() {
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-0.5 text-[var(--edition-muted)] transition-colors hover:text-[var(--edition-accent)]"
                           >
-                            原文 <ArrowUpRight className="h-3 w-3" />
+                            {t("原文", "Source")} <ArrowUpRight className="h-3 w-3" />
                           </a>
                         )}
                       </div>
@@ -337,10 +340,10 @@ export function FinancialEventDetail() {
               <div>
                 <div className="mb-4 flex items-baseline justify-between gap-2">
                   <p className="text-xs text-[var(--edition-muted)]">
-                    按独立信源与 24 小时衰减窗口客观统计（已剔除重复转载）
+                    {t("按独立信源与 24 小时衰减窗口客观统计（已剔除重复转载）", "Measured across independent sources with a 24h decay window (syndicated duplicates removed)")}
                   </p>
                   <span className="font-mono text-xs font-semibold text-[var(--edition-accent)]">
-                    当前热度：{event.whyHot.heatIndex}
+                    {t("当前热度：", "Heat Index: ")}{event.whyHot.heatIndex}
                   </span>
                 </div>
                 {event.heatSeries.length > 0 ? (
@@ -366,7 +369,7 @@ export function FinancialEventDetail() {
                     })()}
                   </div>
                 ) : (
-                  <p className="py-6 text-xs text-[var(--edition-muted)]">热度样本积累中。</p>
+                  <p className="py-6 text-xs text-[var(--edition-muted)]">{t("热度样本积累中。", "Collecting heat trend samples…")}</p>
                 )}
               </div>
             )}

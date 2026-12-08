@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStockSearch } from "@/hooks/useStockSearch";
+import { useI18n } from "@/lib/i18n";
 import { normalizeAStockCode, type StockSearchItem } from "@/lib/stock-search";
 import { cn } from "@/lib/utils";
 
@@ -20,11 +21,13 @@ export function StockSearchInput({
   onChange,
   onSelect,
   onSubmitCode,
-  placeholder = "输入股票名称或 6 位代码",
+  placeholder,
   disabled = false,
   allowExternalSymbols = false,
   className,
 }: StockSearchInputProps) {
+  const { t } = useI18n();
+  const resolvedPlaceholder = placeholder ?? t("输入股票名称或 6 位代码", "Enter stock name or 6-digit code");
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const skipSyncRef = useRef(false);
@@ -117,7 +120,7 @@ export function StockSearchInput({
       <input
         value={value}
         disabled={disabled}
-        placeholder={placeholder}
+        placeholder={resolvedPlaceholder}
         role="combobox"
         aria-expanded={search.open}
         aria-controls={listId}
@@ -141,9 +144,9 @@ export function StockSearchInput({
           className="min-w-64 overflow-hidden rounded-lg border border-border bg-input shadow-lg"
           style={{ position: "fixed", top: overlayRect.top, left: overlayRect.left, width: overlayRect.width, zIndex: 1000 }}
         >
-          {search.loading && <p className="px-3 py-2 text-xs text-muted-foreground">搜索中…</p>}
+          {search.loading && <p className="px-3 py-2 text-xs text-muted-foreground">{t("搜索中…", "Searching…")}</p>}
           {!search.loading && search.error && <p className="px-3 py-2 text-xs text-destructive">{search.error}</p>}
-          {!search.loading && !search.error && search.results.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">暂无匹配股票</p>}
+          {!search.loading && !search.error && search.results.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">{t("暂无匹配股票", "No matching stocks")}</p>}
           {!search.loading && !search.error && search.results.map((result, index) => (
             <button
               key={result.code}
@@ -156,7 +159,7 @@ export function StockSearchInput({
               className={cn("flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm text-input-foreground hover:bg-muted/50", index === search.highlightedIndex && "bg-muted")}
             >
               <span className="min-w-0 truncate">{result.name}</span>
-              <span className="shrink-0 text-xs text-muted-foreground"><span className="font-mono">{result.code}</span><span className="ml-2">A股</span></span>
+              <span className="shrink-0 text-xs text-muted-foreground"><span className="font-mono">{result.code}</span><span className="ml-2">{t("A股", "A-Share")}</span></span>
             </button>
           ))}
         </div>,
