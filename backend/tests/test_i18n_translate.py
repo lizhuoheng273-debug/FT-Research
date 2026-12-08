@@ -536,3 +536,39 @@ def test_auth_conversation_background_run_and_export_in_english(client, monkeypa
         assert client.post("/api/auth/logout", headers=english).json() == {"detail": "A valid CSRF token is required."}
     finally:
         manager.shutdown()
+
+
+def test_glm_batch_retries_without_thinking_on_http_400_and_parses_wrapped_json(monkeypatch):
+    sent_payloads = []
+    first = MagicMock()
+    first.__enter__.return_value = first
+    first.status_code = 400
+    second = MagicMock()
+    second.__enter__.return_value = second
+    second.status_code = 200
+    second.json.return_value = {
+        "choices": [{"message": {"content": 'Here is the JSON:\n```json\n{"translations": ["OpenAI launches model"]}\n```'}}]
+    }
+    responses = iter([first, second])
+
+    def fake_post(url, *, headers, json, timeout):
+        sent_payloads.append(deepcopy(json))
+        return next(responses)
+
+    monkeypatch.setattr(i18n.requests, "post", fake_post)
+    monkeypatch.setattr(i18n.glm_config, "load_glm_config", lambda: {
+        "apiKey": "mock-key", "baseURL": "https://open.bigmodel.cn/api/paas/v4", "model": "glm-5.3-flash",
+    })
+    out = i18n._translate_one_batch(["OpenAI 发布新模型"], "ai-news", 10.0, None)
+    assert out == {"OpenAI 发布新模型": "OpenAI launches model"}
+    assert "thinking" in sent_payloads[0]
+    assert "thinking" not in sent_payloads[1]
+
+
+def test_usable_english_allows_short_parenthetical_proper_name_but_rejects_untranslated(tmp_path):
+    cache = tmp_path / "cache.sqlite"
+    src = "蚂蚁集团开源百灵多模态大模型以提升推理效率"
+    translated = "Ant Group open-sources Bailing (百灵) multimodal model to improve inference efficiency"
+    assert i18n.translate_texts_to_en([src], cache_path=cache, llm_fn=lambda batch: [translated]) == [translated]
+    assert i18n.translate_texts_to_en(["未翻译测试"], cache_path=cache, llm_fn=lambda batch: ["未翻译测试内容"]) == ["未翻译测试"]
+

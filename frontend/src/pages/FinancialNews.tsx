@@ -406,7 +406,7 @@ export function FinancialNews() {
                   activeType === val ? "bg-[var(--edition-tint)] text-[var(--edition-accent)]" : "text-[var(--edition-muted)]"
                 }`}
               >
-                {val === "morning" ? t("早报 08:00", "Morning 08:00") : t("晚报 18:00", "Evening 18:00")}
+                {val === "morning" ? t("早报 08:00", "AM 08:00") : t("晚报 18:00", "PM 18:00")}
               </button>
             ))}
           </div>
@@ -434,7 +434,7 @@ export function FinancialNews() {
                       activeType === val ? "bg-[var(--edition-tint)] text-[var(--edition-accent)]" : "text-[var(--edition-muted)]"
                     }`}
                   >
-                    {val === "morning" ? t("早报 08:00", "Morning 08:00") : t("晚报 18:00", "Evening 18:00")}
+                    {val === "morning" ? t("早报 08:00", "AM 08:00") : t("晚报 18:00", "PM 18:00")}
                   </button>
                 ))}
               </div>

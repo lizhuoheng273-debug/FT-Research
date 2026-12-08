@@ -54,6 +54,7 @@ def build_brief_context(snapshot: dict[str, Any], lang: Literal["zh", "en"] = "z
             f"{json.dumps(objective, ensure_ascii=False)}\n"
             "Cover index performance and divergence, market breadth, turnover changes, and sector rotation. "
             "Distinguish facts from inference. Avoid inventing figures, drivers, stocks, or forecasts. Give no trading advice. "
+            "Write all stock and company names in English or Pinyin with no Chinese characters. "
             "When useful, describe one concrete observation that would corroborate the reading.\n"
             f"Data gaps: {', '.join(gaps) or 'None'}\n"
         )
@@ -195,7 +196,8 @@ class MarketReviewBriefService:
                     **({"lang": "en"} if english else {}),
                 ).get("content", "")
             text = str(raw or "").strip() if english else _clean_text(raw)
-            if not text or (english and has_cjk(text)):
+            cjk_count = len(re.findall(r"[\u4e00-\u9fff]", text)) if english else 0
+            if not text or (english and cjk_count > 8):
                 raise RuntimeError("模型未返回简述")
             result = {"text": text, "status": "generated", "generatedAt": attempted_at, "lastAttemptAt": attempted_at,
                       "snapshotHash": current_hash, "promptVersion": PROMPT_VERSION}

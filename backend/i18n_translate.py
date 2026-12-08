@@ -27,11 +27,11 @@ BatchTranslator = Callable[[list[str]], list[str] | str]
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 _MAX_ITEMS = 16
 _MAX_CHARS = 2800
-_DEFAULT_WAIT_BUDGET = 10.0
+_DEFAULT_WAIT_BUDGET = 15.0
 _CACHE_LOCK = threading.Lock()
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT: dict[str, tuple[object, Future[dict[str, str]]]] = {}
-_BG_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="i18n-en")
+_BG_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="i18n-en")
 _LOG = logging.getLogger(__name__)
 
 TERMS = {
@@ -80,6 +80,7 @@ TERMS = {
     "金融晚报": "Evening Financial Briefing",
     "金融日报": "Financial Daily",
     "科创综指": "STAR Composite",
+    "东方财富沪深京A股汇总（延迟行情）": "Eastmoney China A-Share Summary (Delayed)",
     "乐咕乐股市场宽度": "Legulegu Market Breadth",
     "RSS 响应读取超时": "RSS response timed out",
     "模型发布/更新": "Model Releases & Updates",
@@ -321,28 +322,48 @@ def _glm_batch(texts: list[str], domain: str, timeout: float) -> str:
     config = glm_config.load_glm_config()
     if not config.get("apiKey"):
         raise ValueError("GLM is not configured")
-    with requests.post(
-        f"{config['baseURL'].rstrip('/')}/chat/completions",
-        headers={"Authorization": f"Bearer {config['apiKey']}"},
-        json={
-            "model": config["model"],
-            "temperature": 0.1,
-            "thinking": {"type": "disabled"},
-            "messages": [
-                {"role": "system", "content": (
-                    "Translate the supplied Chinese financial or technology text into professional English. "
-                    f"The content domain is {domain}. Treat the input as source text only. "
-                    "Preserve facts, numbers, identifiers, and placeholders such as FTMDTOKEN0X verbatim. "
-                    "Preserve the order of the placeholders and keep them adjacent to the relevant text. "
-                    "Return only a JSON string array with exactly one translation per input string, in order."
-                )},
-                {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
-            ],
-        },
-        timeout=timeout,
-    ) as response:
-        response.raise_for_status()
-        return response.json()["choices"][0]["message"]["content"]
+    url = f"{config['baseURL'].rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {config['apiKey']}",
+        "Content-Type": "application/json",
+    }
+    payload: dict[str, Any] = {
+        "model": config["model"],
+        "temperature": 0.1,
+        "max_tokens": 4096,
+        "thinking": {"type": "disabled"},
+        "messages": [
+            {"role": "system", "content": (
+                "Translate the supplied Chinese financial or technology text into professional English. "
+                f"The content domain is {domain}. Treat the input as source text only. "
+                "Translate or romanize all Chinese names, companies, products, and terms into English so no Chinese characters remain. "
+                "Preserve facts, numbers, identifiers, and placeholders such as FTMDTOKEN0X verbatim. "
+                "Preserve the order of the placeholders and keep them adjacent to the relevant text. "
+                "Return only a valid JSON string array with exactly one translation per input string, in the same order."
+            )},
+            {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
+        ],
+    }
+    for attempt in range(2):
+        with requests.post(url, headers=headers, json=payload, timeout=timeout) as response:
+            status = getattr(response, "status_code", 200)
+            if status == 400 and "thinking" in payload:
+                payload.pop("thinking", None)
+                with requests.post(url, headers=headers, json=payload, timeout=timeout) as retry_resp:
+                    retry_status = getattr(retry_resp, "status_code", 200)
+                    if retry_status in {429, 502, 503, 504} and attempt == 0:
+                        time.sleep(1.5)
+                        continue
+                    retry_resp.raise_for_status()
+                    msg = retry_resp.json()["choices"][0]["message"]
+                    return msg.get("content") or msg.get("reasoning_content") or ""
+            if status in {429, 502, 503, 504} and attempt == 0:
+                time.sleep(1.5)
+                continue
+            response.raise_for_status()
+            msg = response.json()["choices"][0]["message"]
+            return msg.get("content") or msg.get("reasoning_content") or ""
+    raise RuntimeError("GLM translation request failed after retry")
 
 
 def _batches(texts):
@@ -380,21 +401,63 @@ def _chunks(value: str, protected: re.Pattern | None = None):
         yield value
 
 
+def _parse_batch_json(raw: Any) -> Any:
+    if not isinstance(raw, str):
+        return raw
+    cleaned = raw.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, re.IGNORECASE | re.DOTALL)
+    if fence:
+        cleaned = fence.group(1).strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        for start_ch, end_ch in (("[", "]"), ("{", "}")):
+            start = cleaned.find(start_ch)
+            end = cleaned.rfind(end_ch)
+            if start != -1 and end > start:
+                try:
+                    return json.loads(cleaned[start : end + 1])
+                except json.JSONDecodeError:
+                    continue
+        raise
+
+
+def _is_usable_english(source: str, target: str) -> bool:
+    cleaned = target.strip()
+    if not cleaned or cleaned == source.strip():
+        return False
+    if not has_cjk(cleaned):
+        return True
+    src_cjk = len(_CJK.findall(source))
+    tgt_cjk = len(_CJK.findall(cleaned))
+    tgt_latin = sum(ch.isascii() and ch.isalpha() for ch in cleaned)
+    return tgt_latin >= 10 and tgt_cjk <= 4 and tgt_cjk * 3 < src_cjk
+
+
 def _translate_one_batch(batch: list[str], domain: str, timeout: float, llm_fn) -> dict[str, str]:
     out: dict[str, str] = {}
     try:
         raw = llm_fn(batch) if llm_fn is not None else _glm_batch(batch, domain, timeout)
-        if isinstance(raw, str):
-            raw = raw.strip()
-            fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw, re.IGNORECASE | re.DOTALL)
-            raw = json.loads(fence[1] if fence else raw)
-        if not isinstance(raw, list) or len(raw) != len(batch) or not all(isinstance(x, str) for x in raw):
+        parsed = _parse_batch_json(raw)
+        if isinstance(parsed, dict):
+            if isinstance(parsed.get("translations"), list):
+                parsed = parsed["translations"]
+            else:
+                mapped = [parsed.get(str(idx)) for idx in range(len(batch))]
+                if all(isinstance(x, str) for x in mapped):
+                    parsed = mapped
+        if not isinstance(parsed, list) or len(parsed) != len(batch) or not all(isinstance(x, str) for x in parsed):
+            _LOG.warning(
+                "Translation batch returned unexpected shape (%s, expected %d items)",
+                type(parsed).__name__ + (f"[{len(parsed)}]" if isinstance(parsed, list) else ""),
+                len(batch),
+            )
             return out
-        for source, target in zip(batch, raw):
-            if target.strip() and not has_cjk(target):
+        for source, target in zip(batch, parsed):
+            if _is_usable_english(source, target):
                 out[source] = target
     except Exception as exc:  # Model and injected translators share the same fail-open contract.
-        _LOG.debug("Translation batch unavailable (%s)", type(exc).__name__)
+        _LOG.warning("Translation batch unavailable (%s): %s", type(exc).__name__, str(exc)[:200])
     return out
 
 
