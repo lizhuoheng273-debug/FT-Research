@@ -337,11 +337,19 @@ def ai_rss_sources(urls: list[str] = Query(default=[]), http_request: Request = 
     """
     sources = rss_catalog.sources(urls)
     if i18n_translate.resolve_lang(http_request) == "en":
-        localized_sources = [
-            src if isinstance(src, dict) and src.get("region") == "custom"
-            else _localized(src, http_request, "ai-news")
-            for src in sources
+        builtin_indices = [
+            idx for idx, src in enumerate(sources)
+            if not (isinstance(src, dict) and src.get("region") == "custom")
         ]
+        localized_sources = list(sources)
+        if builtin_indices:
+            translated_builtins = _localized(
+                [sources[idx] for idx in builtin_indices],
+                http_request,
+                "ai-rss",
+            )
+            for idx, item in zip(builtin_indices, translated_builtins):
+                localized_sources[idx] = item
     else:
         localized_sources = sources
     return {"sources": localized_sources, "refreshing": rss_catalog.is_refreshing_builtins()}

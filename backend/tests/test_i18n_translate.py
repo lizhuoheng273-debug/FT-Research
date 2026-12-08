@@ -378,10 +378,10 @@ def test_background_inflight_clears_all_batches_and_markdown_never_caches_reject
     items = [f"测试条目编号{idx}" for idx in range(33)]
     assert i18n.translate_texts_to_en(items, domain="fail-batches", cache_path=cache) == items
     assert len(i18n._INFLIGHT) == 0
-    assert len(calls) == 3
+    assert len(calls) == 5
     # Subsequent call retries because failed batches were properly cleared from _INFLIGHT
     assert i18n.translate_texts_to_en([items[0]], domain="fail-batches", cache_path=cache) == [items[0]]
-    assert len(calls) == 4
+    assert len(calls) == 6
     # Markdown injection rejected on first AND second call (never persisted into cache!)
     article = "请查看正文说明。"
     assert i18n.translate_markdown_to_en(article, domain="md-guard", cache_path=cache) == article
@@ -539,6 +539,7 @@ def test_auth_conversation_background_run_and_export_in_english(client, monkeypa
 
 
 def test_glm_batch_retries_without_thinking_on_http_400_and_parses_wrapped_json(monkeypatch):
+    monkeypatch.setattr(i18n, "_NO_THINKING_ENDPOINTS", set())
     sent_payloads = []
     first = MagicMock()
     first.__enter__.return_value = first

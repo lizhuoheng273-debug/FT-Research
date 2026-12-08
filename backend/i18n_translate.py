@@ -27,11 +27,17 @@ BatchTranslator = Callable[[list[str]], list[str] | str]
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 _MAX_ITEMS = 16
 _MAX_CHARS = 2800
-_DEFAULT_WAIT_BUDGET = 15.0
+_GLM_MAX_ITEMS = 8
+_GLM_MAX_CHARS = 900
+_DEFAULT_WAIT_BUDGET = 10.0
+_FEED_WAIT_BUDGET = 8.0
+_FEED_DOMAINS = {"ai-rss", "ai-news"}
 _CACHE_LOCK = threading.Lock()
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT: dict[str, tuple[object, Future[dict[str, str]]]] = {}
-_BG_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="i18n-en")
+_NO_THINKING_ENDPOINTS: set[tuple[str, str]] = set()
+_BG_POOL = ThreadPoolExecutor(max_workers=5, thread_name_prefix="i18n-ed")
+_FEED_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="i18n-feed")
 _LOG = logging.getLogger(__name__)
 
 TERMS = {
@@ -327,11 +333,11 @@ def _glm_batch(texts: list[str], domain: str, timeout: float) -> str:
         "Authorization": f"Bearer {config['apiKey']}",
         "Content-Type": "application/json",
     }
+    endpoint_key = (url, str(config["model"]))
     payload: dict[str, Any] = {
         "model": config["model"],
         "temperature": 0.1,
         "max_tokens": 4096,
-        "thinking": {"type": "disabled"},
         "messages": [
             {"role": "system", "content": (
                 "Translate the supplied Chinese financial or technology text into professional English. "
@@ -344,10 +350,13 @@ def _glm_batch(texts: list[str], domain: str, timeout: float) -> str:
             {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
         ],
     }
+    if endpoint_key not in _NO_THINKING_ENDPOINTS:
+        payload["thinking"] = {"type": "disabled"}
     for attempt in range(2):
         with requests.post(url, headers=headers, json=payload, timeout=timeout) as response:
             status = getattr(response, "status_code", 200)
             if status == 400 and "thinking" in payload:
+                _NO_THINKING_ENDPOINTS.add(endpoint_key)
                 payload.pop("thinking", None)
                 with requests.post(url, headers=headers, json=payload, timeout=timeout) as retry_resp:
                     retry_status = getattr(retry_resp, "status_code", 200)
@@ -366,11 +375,11 @@ def _glm_batch(texts: list[str], domain: str, timeout: float) -> str:
     raise RuntimeError("GLM translation request failed after retry")
 
 
-def _batches(texts):
+def _batches(texts, *, max_items: int = _MAX_ITEMS, max_chars: int = _MAX_CHARS):
     batch = []
     size = 0
     for value in texts:
-        if len(batch) >= _MAX_ITEMS or size + len(value) > _MAX_CHARS:
+        if batch and (len(batch) >= max_items or size + len(value) > max_chars):
             yield batch
             batch, size = [], 0
         batch.append(value)
@@ -434,7 +443,9 @@ def _is_usable_english(source: str, target: str) -> bool:
     return tgt_latin >= 10 and tgt_cjk <= 4 and tgt_cjk * 3 < src_cjk
 
 
-def _translate_one_batch(batch: list[str], domain: str, timeout: float, llm_fn) -> dict[str, str]:
+def _translate_one_batch(
+    batch: list[str], domain: str, timeout: float, llm_fn, *, allow_split: bool = True
+) -> dict[str, str]:
     out: dict[str, str] = {}
     try:
         raw = llm_fn(batch) if llm_fn is not None else _glm_batch(batch, domain, timeout)
@@ -452,6 +463,10 @@ def _translate_one_batch(batch: list[str], domain: str, timeout: float, llm_fn) 
                 type(parsed).__name__ + (f"[{len(parsed)}]" if isinstance(parsed, list) else ""),
                 len(batch),
             )
+            if allow_split and llm_fn is None and len(batch) > 1:
+                mid = len(batch) // 2
+                out.update(_translate_one_batch(batch[:mid], domain, timeout, None, allow_split=False))
+                out.update(_translate_one_batch(batch[mid:], domain, timeout, None, allow_split=False))
             return out
         for source, target in zip(batch, parsed):
             if _is_usable_english(source, target):
@@ -498,7 +513,8 @@ def _translate_chunks(
             else:
                 missing_for_new_batches.append(item)
 
-        for batch in _batches(missing_for_new_batches):
+        pool = _FEED_POOL if domain in _FEED_DOMAINS else _BG_POOL
+        for batch in _batches(missing_for_new_batches, max_items=_GLM_MAX_ITEMS, max_chars=_GLM_MAX_CHARS):
             batch_keys = [_cache_key(domain, item) for item in batch]
             batch_token = object()
 
@@ -509,7 +525,7 @@ def _translate_chunks(
                 should_persist: bool = persist_chunks,
             ) -> dict[str, str]:
                 try:
-                    res = _translate_one_batch(b, domain, timeout, None)
+                    res = _translate_one_batch(b, domain, max(timeout, 35.0), None)
                     if res and should_persist:
                         _write_cache(res, domain, cache_path)
                     return res
@@ -520,7 +536,7 @@ def _translate_chunks(
                             if entry is not None and entry[0] is tok:
                                 _INFLIGHT.pop(k, None)
 
-            fut: Future[dict[str, str]] = _BG_POOL.submit(_run_batch)
+            fut: Future[dict[str, str]] = pool.submit(_run_batch)
             for k in batch_keys:
                 _INFLIGHT[k] = (batch_token, fut)
             futures_to_wait.append(fut)
@@ -706,7 +722,8 @@ def translate_payload(
         return deepcopy(value)
 
     collect(payload)
-    shared_deadline = time.monotonic() + min(_DEFAULT_WAIT_BUDGET, timeout) if llm_fn is None else None
+    budget = _FEED_WAIT_BUDGET if domain in _FEED_DOMAINS else _DEFAULT_WAIT_BUDGET
+    shared_deadline = time.monotonic() + min(budget, timeout) if llm_fn is None else None
     plain.update(zip(plain, translate_texts_to_en(list(plain), domain=domain, timeout=timeout,
                                                 cache_path=cache_path, llm_fn=llm_fn, deadline=shared_deadline)))
     for article in articles:
