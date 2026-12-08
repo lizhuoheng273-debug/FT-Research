@@ -14,6 +14,7 @@ import {
 } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { tr } from "@/lib/lang";
+import { isTranslationPending } from "@/lib/pageCache";
 
 type LegacyStory = FinancialHotRankItem | FinancialNewsItem;
 
@@ -72,16 +73,37 @@ export function FinancialNewsDetail() {
 
   useEffect(() => {
     let cancelled = false;
+    let pollTimer: number | undefined;
+    let pollCount = 0;
     const controller = new AbortController();
     const matchedFallback = fallback && (fallback.id === eventId || !eventId) ? adaptLegacy(fallback) : null;
     setDetail(matchedFallback);
     setLoading(true);
     setError(null);
     setTocOpen(false);
+    const reportPath = `/finance/news/reports/${encodeURIComponent(eventId)}`;
+    const pollIfPending = () => {
+      if (cancelled || lang !== "en" || pollCount >= 4 || !isTranslationPending(reportPath)) return;
+      pollCount += 1;
+      pollTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        api
+          .financialNewsReportDetail(eventId, controller.signal)
+          .then((fresh) => {
+            if (cancelled) return;
+            setDetail(fresh);
+            pollIfPending();
+          })
+          .catch(() => undefined);
+      }, 3500);
+    };
     api
       .financialNewsReportDetail(eventId, controller.signal)
       .then((data) => {
-        if (!cancelled) setDetail(data);
+        if (!cancelled) {
+          setDetail(data);
+          pollIfPending();
+        }
       })
       .catch((firstErr) => {
         if (cancelled || controller.signal.aborted) return;
@@ -101,6 +123,7 @@ export function FinancialNewsDetail() {
       });
     return () => {
       cancelled = true;
+      window.clearTimeout(pollTimer);
       controller.abort();
     };
   }, [eventId, reloadTick, lang]);

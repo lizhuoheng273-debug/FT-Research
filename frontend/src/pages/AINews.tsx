@@ -10,6 +10,7 @@ import { filterRssSourcesForSubscriptions, readRssSubscriptionState, removeRssSo
 import { createRssRefresher, type RssRefreshResult } from "@/lib/rssRefresh";
 import { findStoryFallback, prefetchAiNewsStory, storyPublicId } from "@/lib/aiNewsStory";
 import { useI18n } from "@/lib/i18n";
+import { clearPageCache, getPageCache, setPageCache } from "@/lib/pageCache";
 
 const attemptAt = (source: RssSource) => source.lastAttemptAt || source.lastSuccessAt || "";
 const mergeRssSource = (current: RssSource[], incoming: RssSource) => [
@@ -57,31 +58,78 @@ export function AINews() {
     };
     const message = (error: unknown, fallback: string) => controller.signal.aborted
       ? t("请求超时，请刷新重试。", "Request timed out. Please refresh and try again.") : error instanceof Error ? error.message : fallback;
-    setLoading(true); setError(null);
-    setRssLoading(true); setRssError(null);
+    const hotCacheKey = "ai-news:hot";
+    const rssCacheKey = "ai-news:rss";
+    const cachedHot = subscriptionStateOverride ? null : getPageCache<{ topics: HotFeedTopic[]; items: HotFeedItem[]; stale: boolean }>(hotCacheKey, 90_000, lang);
+    const cachedRss = subscriptionStateOverride ? null : getPageCache<{ sources: RssSource[]; refreshing: boolean }>(rssCacheKey, 90_000, lang);
+    if (cachedHot) {
+      setTopics(cachedHot.data.topics);
+      setItems(cachedHot.data.items);
+      setStale(cachedHot.data.stale);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    if (cachedRss) {
+      const filteredCached = filterRssSourcesForSubscriptions(cachedRss.data.sources, rssSubscriptionState.current);
+      setRssSources(filteredCached);
+      setRssBulkRefreshing(cachedRss.data.refreshing);
+      setRssLoading(false);
+    } else {
+      setRssLoading(true);
+    }
+    setError(null);
+    setRssError(null);
     const loadHot = async () => {
+      if (cachedHot?.fresh) return;
       try {
         const [hot, feed] = await Promise.all([
           read("/ai/news/hot-topics"),
           read("/ai/news?mode=selected&window=24h&limit=50"),
         ]);
         if (!isCurrent()) return;
-        setTopics((hot.items || []).sort((a: HotFeedTopic, b: HotFeedTopic) => a.rank - b.rank).slice(0, 10));
-        setItems(feed.items || []);
-        setStale(Boolean(hot.stale || feed.stale));
-      } catch (e) { if (isCurrent()) setError(message(e, t("AI 热点资讯加载失败", "Failed to load AI trending news"))); }
+        const nextTopics = (hot.items || []).sort((a: HotFeedTopic, b: HotFeedTopic) => a.rank - b.rank).slice(0, 10);
+        const nextItems = feed.items || [];
+        const nextStale = Boolean(hot.stale || feed.stale);
+        setTopics(nextTopics);
+        setItems(nextItems);
+        setStale(nextStale);
+        setPageCache(hotCacheKey, { topics: nextTopics, items: nextItems, stale: nextStale }, lang);
+      } catch (e) { if (isCurrent() && !cachedHot) setError(message(e, t("AI 热点资讯加载失败", "Failed to load AI trending news"))); }
       finally { if (isCurrent()) setLoading(false); }
     };
     const loadRss = async () => {
+      if (cachedRss?.fresh) return;
       try {
         const customUrls = (subscriptionStateOverride ?? rssSubscriptionState.current).custom.map((source) => `urls=${encodeURIComponent(source.url)}`).join("&");
-        const rssBody = await read(`/ai/rss/sources${customUrls ? `?${customUrls}` : ""}`);
+        const rssPath = `/ai/rss/sources${customUrls ? `?${customUrls}` : ""}`;
+        const response = await fetch(apiUrl(rssPath), { headers, signal: controller.signal });
+        const rssBody = await response.json();
+        if (!response.ok) throw new Error(rssBody.detail || `HTTP ${response.status}`);
+        const rssPending = response.headers?.get?.("X-FT-Translation-Pending") === "1";
         if (isCurrent()) {
-          const incoming = filterRssSourcesForSubscriptions((rssBody.sources || []) as RssSource[], rssSubscriptionState.current);
+          const allSources = (rssBody.sources || []) as RssSource[];
+          const incoming = filterRssSourcesForSubscriptions(allSources, rssSubscriptionState.current);
           setRssSources((current) => mergeRssSources(current, incoming));
           setRssBulkRefreshing(Boolean(rssBody.refreshing));
+          if (!rssPending) {
+            setPageCache(rssCacheKey, { sources: allSources, refreshing: Boolean(rssBody.refreshing) }, lang);
+          } else if (lang === "en") {
+            window.setTimeout(() => {
+              if (!mounted.current || controller.signal.aborted) return;
+              void fetch(apiUrl(rssPath), { headers: authHeaders() })
+                .then((res) => (res.ok ? res.json() : null))
+                .then((freshBody) => {
+                  if (!mounted.current || !freshBody?.sources) return;
+                  const refreshed = filterRssSourcesForSubscriptions(freshBody.sources as RssSource[], rssSubscriptionState.current);
+                  setRssSources((current) => mergeRssSources(current, refreshed));
+                  setPageCache(rssCacheKey, { sources: freshBody.sources as RssSource[], refreshing: Boolean(freshBody.refreshing) }, lang);
+                })
+                .catch(() => undefined);
+            }, 4000);
+          }
         }
-      } catch (e) { if (isCurrent()) setRssError(message(e, t("媒体订阅暂不可用", "Media subscriptions are temporarily unavailable"))); }
+      } catch (e) { if (isCurrent() && !cachedRss) setRssError(message(e, t("媒体订阅暂不可用", "Media subscriptions are temporarily unavailable"))); }
       finally { if (isCurrent()) setRssLoading(false); }
     };
     try { await Promise.allSettled([loadHot(), loadRss()]); }
@@ -153,6 +201,7 @@ export function AINews() {
 
   const refreshAll = async () => {
     if (loading || rssLoading || rssBulkRefreshing) return;
+    clearPageCache("ai-news:");
     setRssBulkRefreshing(true);
     setRssError(null);
     try {

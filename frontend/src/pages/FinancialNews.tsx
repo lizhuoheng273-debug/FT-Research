@@ -11,6 +11,7 @@ import {
   type FinancialDailyEditionSummary,
 } from "@/lib/api";
 import { useI18n, type Lang } from "@/lib/i18n";
+import { getPageCache, setPageCache } from "@/lib/pageCache";
 
 const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -176,27 +177,58 @@ export function FinancialNews() {
       timedOut = true;
       controller.abort();
     }, 30000);
-    setLoading(true);
+    const edCacheKey = `fin-daily:edition:${requestedEditionKey || requestedType || "latest"}`;
+    const listCacheKey = "fin-daily:editions";
+    const calCacheKey = "fin-daily:calendar";
+    const bypassCache = revision > 0;
+    const cachedEd = bypassCache ? null : getPageCache<FinancialDailyEdition>(edCacheKey, 90_000, lang);
+    const cachedList = bypassCache ? null : getPageCache<FinancialDailyEditionSummary[]>(listCacheKey, 120_000, lang);
+    const cachedCal = bypassCache ? null : getPageCache<FinancialCalendarResponse>(calCacheKey, 120_000, lang);
+
+    if (cachedList) setEditions(cachedList.data);
+    if (cachedCal) setCalendar(cachedCal.data);
+    if (cachedEd) {
+      setEdition(cachedEd.data);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
 
-    let fallbackList: FinancialDailyEditionSummary[] = [];
-    const listPromise = api
-      .financialDailyEditions(controller.signal)
-      .then((list) => {
-        const safeList = Array.isArray(list) ? list : [];
-        if (cancelled) return safeList;
-        fallbackList = safeList;
-        setEditions(safeList);
-        return safeList;
-      })
-      .catch(() => [] as FinancialDailyEditionSummary[]);
+    let fallbackList: FinancialDailyEditionSummary[] = cachedList?.data || [];
+    const listPromise = cachedList?.fresh
+      ? Promise.resolve(cachedList.data)
+      : api
+          .financialDailyEditions(controller.signal)
+          .then((list) => {
+            const safeList = Array.isArray(list) ? list : [];
+            if (cancelled) return safeList;
+            fallbackList = safeList;
+            setEditions(safeList);
+            setPageCache(listCacheKey, safeList, lang);
+            return safeList;
+          })
+          .catch(() => fallbackList);
 
-    api
-      .financialNewsCalendar(controller.signal)
-      .then((cal) => {
-        if (!cancelled && cal) setCalendar(cal);
-      })
-      .catch(() => undefined);
+    if (!cachedCal?.fresh) {
+      api
+        .financialNewsCalendar(controller.signal)
+        .then((cal) => {
+          if (!cancelled && cal) {
+            setCalendar(cal);
+            setPageCache(calCacheKey, cal, lang);
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    if (cachedEd?.fresh) {
+      window.clearTimeout(timeoutId);
+      return () => {
+        cancelled = true;
+        controller.abort();
+      };
+    }
 
     const editionReq = requestedEditionKey
       ? api.financialDailyEdition(requestedEditionKey, controller.signal)
@@ -207,13 +239,18 @@ export function FinancialNews() {
         if (cancelled) return;
         if (ed && typeof ed === "object") {
           setEdition(ed);
-        } else {
+          setPageCache(edCacheKey, ed, lang);
+        } else if (!cachedEd) {
           setError(t("金融日报数据暂不可用，请重试", "Financial Daily is temporarily unavailable. Please retry."));
         }
         setLoading(false);
       })
       .catch(async (reason) => {
         if (cancelled) return;
+        if (cachedEd) {
+          setLoading(false);
+          return;
+        }
         if (timedOut) {
           const list = fallbackList.length > 0 ? fallbackList : await listPromise;
           if (cancelled) return;

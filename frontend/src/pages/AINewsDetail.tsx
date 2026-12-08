@@ -9,6 +9,7 @@ import { AskAiButton } from "@/components/ui/AskAiButton";
 import { loadAiNewsStory, takePrefetchedAiNewsStory } from "@/lib/aiNewsStory";
 import { storageGet, storageSet } from "@/lib/storage";
 import { useI18n } from "@/lib/i18n";
+import { isTranslationPending } from "@/lib/pageCache";
 
 interface Report { id?: string; title?: string; summary?: string; source?: { name?: string } | string; publishedAt?: string; links?: { original?: string; aihot?: string } }
 interface Fallback extends Report { reason?: string; category?: string; score?: number }
@@ -37,13 +38,34 @@ export function AINewsDetail() {
 
     const controller = new AbortController();
     let active = true;
+    let pollTimer: number | undefined;
+    let pollCount = 0;
     setLoadState({ storyId, reloadKey, loading: true, failed: false });
+    const storyPath = `/ai/news/stories/${encodeURIComponent(storyId)}`;
+
+    const pollIfPending = () => {
+      if (!active || lang !== "en" || pollCount >= 4 || !isTranslationPending(storyPath)) return;
+      pollCount += 1;
+      pollTimer = window.setTimeout(() => {
+        if (!active) return;
+        void loadAiNewsStory(storyId, { signal: controller.signal, retries: 1, lang })
+          .then((fresh) => {
+            if (!active) return;
+            setStoryState({ storyId, story: fresh as Story });
+            pollIfPending();
+          })
+          .catch(() => undefined);
+      }, 3500);
+    };
 
     const prefetched = takePrefetchedAiNewsStory(storyId);
     const request = prefetched ?? loadAiNewsStory(storyId, { signal: controller.signal, retries: 2 });
     void request
       .then((loadedStory) => {
-        if (active) setStoryState({ storyId, story: loadedStory as Story });
+        if (active) {
+          setStoryState({ storyId, story: loadedStory as Story });
+          pollIfPending();
+        }
       })
       .catch((loadError: unknown) => {
         if (!active || (loadError instanceof Error && loadError.name === "AbortError")) return;
@@ -59,6 +81,7 @@ export function AINewsDetail() {
 
     return () => {
       active = false;
+      window.clearTimeout(pollTimer);
       controller.abort();
     };
   }, [storyId, reloadKey, lang]);

@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { apiUrl, authHeaders } from "@/lib/api";
 import { useI18n, type Lang } from "@/lib/i18n";
 import { tr } from "@/lib/lang";
+import { getPageCache, setPageCache } from "@/lib/pageCache";
 
 type Kind = "daily" | "weekly" | "monthly";
 type Links = { aihot?: string; original?: string };
@@ -306,16 +307,38 @@ export function AIDaily() {
   const key = `${lang}:${kind}:${requested}`;
   useEffect(() => {
     const controller = new AbortController();
+    const cacheKey = `ai-daily:archive:${kind}`;
+    const cached = getPageCache<Edition[]>(cacheKey, 180_000, lang);
+    if (cached) {
+      setArchive({ kind, lang, entries: cached.data });
+      if (cached.fresh) return () => controller.abort();
+    }
     void request<{ items: Edition[] }>(`/ai/reports/editions/${kind}`, controller.signal)
-      .then(payload => { if (!controller.signal.aborted) setArchive({ kind, lang, entries: payload.items }); })
+      .then(payload => {
+        if (!controller.signal.aborted) {
+          setArchive({ kind, lang, entries: payload.items });
+          setPageCache(cacheKey, payload.items, lang);
+        }
+      })
       .catch(() => undefined);
     return () => controller.abort();
   }, [kind, lang]);
   useEffect(() => {
     const controller = new AbortController();
+    const cacheKey = `ai-daily:edition:${kind}:${requested}`;
+    const cached = getPageCache<{ period: string; report: Report }>(cacheKey, 180_000, lang);
+    if (cached) {
+      setEdition({ key, ...cached.data });
+      if (cached.fresh) return () => controller.abort();
+    }
     void request<{ period: string; report: Report }>(`/ai/reports/editions/${kind}/${encodeURIComponent(requested)}`, controller.signal)
-      .then(payload => { if (!controller.signal.aborted) setEdition({ key, ...payload }); })
-      .catch((reason: Error) => { if (!controller.signal.aborted) setError({ key, text: reason.message }); });
+      .then(payload => {
+        if (!controller.signal.aborted) {
+          setEdition({ key, ...payload });
+          setPageCache(cacheKey, payload, lang);
+        }
+      })
+      .catch((reason: Error) => { if (!controller.signal.aborted && !cached) setError({ key, text: reason.message }); });
     return () => controller.abort();
   }, [kind, requested, key, lang]);
   const active = edition?.key === key ? edition : undefined;

@@ -1,5 +1,6 @@
 import { authHeaders as sessionAuthHeaders } from "@/lib/authClient";
 import { tr } from "./lang.ts";
+import { markTranslationPending } from "./pageCache.ts";
 
 // Vibe-Research 后端 API 客户端。/api → vite 代理到本地 FastAPI（默认 8900）。
 // 后端未启动或数据源异常时抛 ApiError，页面据此优雅降级。
@@ -82,6 +83,7 @@ async function request<T>(path: string, method: "GET" | "POST" | "PATCH" | "DELE
     if (signal?.aborted) throw signal.reason ?? error;
     throw new ApiError(tr("连接不到后端，请先启动 backend（uvicorn app:app --port 8900）", "Unable to reach the backend service. Please make sure the server is running."), 0);
   }
+  markTranslationPending(path, resp.headers?.get?.("X-FT-Translation-Pending") === "1");
   let payload: any = null;
   try {
     payload = await resp.json();

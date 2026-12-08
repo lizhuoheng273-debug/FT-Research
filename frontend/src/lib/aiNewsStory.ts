@@ -1,5 +1,6 @@
 import { apiUrl, authHeaders } from "@/lib/api";
 import { getCurrentLang, langHeaders, tr, type Lang } from "./lang.ts";
+import { markTranslationPending } from "./pageCache.ts";
 
 export interface StoryLinks {
   aihot?: string;
@@ -267,6 +268,7 @@ const defaultFetcher: StoryFetcher = async (storyId, signal, pinnedLang) => {
     }
     throw new Error(message);
   }
+  markTranslationPending(`/ai/news/stories/${encodeURIComponent(storyId)}`, response.headers?.get?.("X-FT-Translation-Pending") === "1");
   return response.json();
 };
 

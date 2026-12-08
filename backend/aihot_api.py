@@ -267,9 +267,18 @@ def normalize_item(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 class AihotClient:
-    def __init__(self, base_url: str | None = None, timeout: float = 20, cache_dir: str | None = None):
+    def __init__(
+        self,
+        base_url: str | None = None,
+        timeout: float = 20,
+        cache_dir: str | None = None,
+        default_reuse_seconds: int = 0,
+        enable_swr: bool = False,
+    ):
         self.base_url = (base_url or os.environ.get("AIHOT_BASE_URL", DEFAULT_BASE_URL)).rstrip("/")
         self.timeout = timeout
+        self.default_reuse_seconds = max(0, int(default_reuse_seconds))
+        self.enable_swr = bool(enable_swr)
         self._session = requests.Session()
         self._cache_lock = threading.Lock()
         self._cache: dict[str, tuple[str | None, dict[str, Any]]] = {}
@@ -279,6 +288,9 @@ class AihotClient:
         self._image_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self._image_pending: set[str] = set()
         self._image_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="aihot-edition-image")
+        self._swr_lock = threading.Lock()
+        self._swr_inflight: set[str] = set()
+        self._swr_workers = ThreadPoolExecutor(max_workers=3, thread_name_prefix="aihot-swr")
         self._cache_dir = Path(cache_dir or os.environ.get("AIHOT_CACHE_DIR", cache_path("aihot")))
 
     def _put_mem_cache(self, key: str, etag: str | None, payload: dict[str, Any], *, touch_checked: bool = True) -> None:
@@ -322,6 +334,58 @@ class AihotClient:
             # Cache is an optimization; a read-only deployment still works.
             pass
 
+    def _fetch_and_store(
+        self,
+        key: str,
+        path: str,
+        params: dict[str, Any] | None,
+        etag: str | None,
+        cached: dict[str, Any] | None,
+        validator: Any | None,
+    ) -> dict[str, Any]:
+        headers = {"Accept": "application/json"}
+        if etag:
+            headers["If-None-Match"] = etag
+        response = self._session.get(self.base_url + path, params=params, headers=headers, timeout=self.timeout)
+        if response.status_code == 304 and cached is not None:
+            with self._cache_lock:
+                self._checked[key] = time.monotonic()
+            return {**cached, "stale": False, "notModified": True}
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise RuntimeError("AI HOT 返回格式不是 JSON 对象")
+        if validator is not None:
+            validator(payload)
+        self._put_mem_cache(key, response.headers.get("ETag"), payload)
+        self._save_disk(key, response.headers.get("ETag"), payload)
+        return {**payload, "stale": False}
+
+    def _schedule_swr(
+        self,
+        key: str,
+        path: str,
+        params: dict[str, Any] | None,
+        etag: str | None,
+        cached: dict[str, Any],
+        validator: Any | None,
+    ) -> None:
+        with self._swr_lock:
+            if key in self._swr_inflight:
+                return
+            self._swr_inflight.add(key)
+
+        def _bg() -> None:
+            try:
+                self._fetch_and_store(key, path, params, etag, cached, validator)
+            except Exception:  # noqa: BLE001 — background refresh keeps serving cache
+                pass
+            finally:
+                with self._swr_lock:
+                    self._swr_inflight.discard(key)
+
+        self._swr_workers.submit(_bg)
+
     def _get(
         self,
         path: str,
@@ -339,38 +403,30 @@ class AihotClient:
             if disk:
                 etag, cached = disk
                 self._put_mem_cache(key, etag, cached, touch_checked=False)
-        headers = {"Accept": "application/json"}
-        if etag:
-            headers["If-None-Match"] = etag
-        if reuse_seconds and cached is not None and time.monotonic() - checked_at < reuse_seconds:
-            return {**cached, "stale": False}
+        if reuse_seconds and cached is not None:
+            if time.monotonic() - checked_at < reuse_seconds:
+                return {**cached, "stale": False}
+            if self.enable_swr:
+                self._schedule_swr(key, path, params, etag, cached, validator)
+                return {**cached, "stale": False}
         try:
-            response = self._session.get(self.base_url + path, params=params, headers=headers, timeout=self.timeout)
-            if response.status_code == 304 and cached is not None:
-                with self._cache_lock:
-                    self._checked[key] = time.monotonic()
-                return {**cached, "stale": False, "notModified": True}
-            response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, dict):
-                raise RuntimeError("AI HOT 返回格式不是 JSON 对象")
-            if validator is not None:
-                validator(payload)
-            self._put_mem_cache(key, response.headers.get("ETag"), payload)
-            self._save_disk(key, response.headers.get("ETag"), payload)
-            return {**payload, "stale": False}
+            return self._fetch_and_store(key, path, params, etag, cached, validator)
         except Exception:
             if cached is not None:
                 return {**cached, "stale": True}
             raise
 
     def items(self, **params: Any) -> dict[str, Any]:
-        payload = self._get("/api/v1/items", params or {"mode": "selected", "window": "24h", "limit": 50})
+        payload = self._get(
+            "/api/v1/items",
+            params or {"mode": "selected", "window": "24h", "limit": 50},
+            reuse_seconds=self.default_reuse_seconds,
+        )
         payload["items"] = [normalize_item(x) for x in payload.get("items", [])]
         return payload
 
     def hot_topics(self, **params: Any) -> dict[str, Any]:
-        payload = self._get("/api/v1/hot-topics", params)
+        payload = self._get("/api/v1/hot-topics", params, reuse_seconds=self.default_reuse_seconds)
         payload["items"] = [
             {
                 **item,
@@ -381,10 +437,13 @@ class AihotClient:
         return payload
 
     def story(self, public_id: str) -> dict[str, Any]:
-        return self._get(f"/api/v1/stories/{public_id}")
+        return self._get(f"/api/v1/stories/{public_id}", reuse_seconds=max(self.default_reuse_seconds, 300) if self.default_reuse_seconds else 0)
 
     def daily(self, date: str | None = None) -> dict[str, Any]:
-        return self._get("/api/v1/dailies/latest" if not date else f"/api/v1/dailies/{date}")
+        return self._get(
+            "/api/v1/dailies/latest" if not date else f"/api/v1/dailies/{date}",
+            reuse_seconds=max(self.default_reuse_seconds, 300) if self.default_reuse_seconds else 0,
+        )
 
     def report_edition(self, kind: str, period: str = "latest") -> dict[str, Any]:
         path, field, pattern, _, ttl = REPORT_PATHS[kind]
@@ -474,8 +533,34 @@ class AihotClient:
             if disk:
                 _, cached = disk
                 self._put_mem_cache(cache_key, None, cached, touch_checked=False)
-        if cached is not None and time.monotonic() - checked_at < 900:
-            return {**cached, "stale": False}
+        if cached is not None:
+            if time.monotonic() - checked_at < 900:
+                return {**cached, "stale": False}
+            if self.enable_swr:
+                def _refresh_item() -> None:
+                    with self._swr_lock:
+                        if cache_key in self._swr_inflight:
+                            return
+                        self._swr_inflight.add(cache_key)
+                    try:
+                        suffix_bg = "/original" if norm_lang == "original" else ""
+                        url_bg = f"{self.base_url}/items/{item_id}{suffix_bg}"
+                        resp = self._session.get(
+                            url_bg,
+                            headers={"Accept": "text/html", "User-Agent": "FT-Research/1.0"},
+                            timeout=self.timeout,
+                        )
+                        resp.raise_for_status()
+                        parsed_bg = parse_aihot_item_html(resp.content, item_id, url_bg, lang=norm_lang)
+                        self._put_mem_cache(cache_key, None, parsed_bg)
+                        self._save_disk(cache_key, None, parsed_bg)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    finally:
+                        with self._swr_lock:
+                            self._swr_inflight.discard(cache_key)
+                self._swr_workers.submit(_refresh_item)
+                return {**cached, "stale": False}
         suffix = "/original" if norm_lang == "original" else ""
         page_url = f"{self.base_url}/items/{item_id}{suffix}"
         try:
@@ -495,7 +580,7 @@ class AihotClient:
             raise
 
     def selected_snapshot(self) -> dict[str, Any]:
-        return self._get("/api/v1/selected/snapshot")
+        return self._get("/api/v1/selected/snapshot", reuse_seconds=self.default_reuse_seconds)
 
     def selected_changes(self) -> dict[str, Any]:
         return self._get("/api/v1/selected/changes")

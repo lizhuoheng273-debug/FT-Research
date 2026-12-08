@@ -10,6 +10,7 @@ import { Disclaimer } from "@/components/ui/Disclaimer";
 import { MarketReviewModal } from "@/components/market/MarketReviewModal";
 import { api, type MarketChangeDistribution, type MarketReview, type MarketReviewIndex, type SectorFlow, type ShortTermEmotion, type TurnoverStock } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { getPageCache, setPageCache } from "@/lib/pageCache";
 import { cn } from "@/lib/utils";
 
 type Translate = (zh: string, en: string) => string;
@@ -146,11 +147,23 @@ export function DailyReview() {
   const requestIdRef = useRef(0);
   const load = (refresh = false) => {
     const requestId = ++requestIdRef.current;
-    setLoading(true);
+    const cached = !refresh && typeof getPageCache === "function" ? getPageCache<MarketReview>("market-review", 90_000, lang) : null;
+    if (cached) {
+      setReview(cached.data);
+      setLoading(false);
+      if (cached.fresh) return;
+    } else {
+      setLoading(true);
+    }
     setError(null);
     (refresh ? api.marketReview(true) : api.marketReview())
-      .then((data) => { if (requestId === requestIdRef.current) setReview(data); })
-      .catch((reason) => { if (requestId === requestIdRef.current) setError(reason instanceof Error ? reason.message : t("市场复盘暂不可用", "Market review is temporarily unavailable")); })
+      .then((data) => {
+        if (requestId === requestIdRef.current) {
+          setReview(data);
+          if (typeof setPageCache === "function") setPageCache("market-review", data, lang);
+        }
+      })
+      .catch((reason) => { if (requestId === requestIdRef.current && !cached) setError(reason instanceof Error ? reason.message : t("市场复盘暂不可用", "Market review is temporarily unavailable")); })
       .finally(() => { if (requestId === requestIdRef.current) setLoading(false); });
   };
   useEffect(() => {

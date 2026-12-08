@@ -5,6 +5,7 @@ import { AskAiButton } from "@/components/ui/AskAiButton";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { api, type FinancialTrackedEvent } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { isTranslationPending } from "@/lib/pageCache";
 
 type Tab = "overview" | "timeline" | "heat";
 
@@ -27,14 +28,35 @@ export function FinancialEventDetail() {
 
   useEffect(() => {
     let cancelled = false;
+    let pollTimer: number | undefined;
+    let pollCount = 0;
     const controller = new AbortController();
     setEvent(null);
     setLoading(true);
     setError(null);
+    const eventPath = `/finance/news/tracked-events/${encodeURIComponent(storyId)}`;
+    const pollIfPending = () => {
+      if (cancelled || lang !== "en" || pollCount >= 4 || !isTranslationPending(eventPath)) return;
+      pollCount += 1;
+      pollTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        api
+          .financialNewsTrackedEvent(storyId, controller.signal)
+          .then((fresh) => {
+            if (cancelled) return;
+            setEvent(fresh);
+            pollIfPending();
+          })
+          .catch(() => undefined);
+      }, 3500);
+    };
     api
       .financialNewsTrackedEvent(storyId, controller.signal)
       .then((data) => {
-        if (!cancelled) setEvent(data);
+        if (!cancelled) {
+          setEvent(data);
+          pollIfPending();
+        }
       })
       .catch((reason) => {
         if (cancelled || controller.signal.aborted) return;
@@ -45,6 +67,7 @@ export function FinancialEventDetail() {
       });
     return () => {
       cancelled = true;
+      window.clearTimeout(pollTimer);
       controller.abort();
     };
   }, [storyId, reloadTick, lang]);

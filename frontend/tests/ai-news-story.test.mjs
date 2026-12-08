@@ -19,6 +19,7 @@ async function loadApi() {
     require: (specifier) => {
       if (specifier === "@/lib/api") return { apiUrl: (path) => `/api${path}`, authHeaders: () => ({}) };
       if (specifier === "./lang.ts" || specifier === "./lang" || specifier === "@/lib/lang") return { getCurrentLang: () => "zh", tr: (zh) => zh };
+      if (specifier === "./pageCache.ts" || specifier === "./pageCache" || specifier === "@/lib/pageCache") return { markTranslationPending: () => {}, isTranslationPending: () => false };
       throw new Error(`Unexpected module: ${specifier}`);
     },
     module,

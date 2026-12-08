@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
@@ -30,17 +31,28 @@ _MAX_CHARS = 2800
 _GLM_MAX_ITEMS = 5
 _GLM_MAX_CHARS = 450
 _DEFAULT_WAIT_BUDGET = 10.0
-_FEED_WAIT_BUDGET = 8.0
-_FEED_DOMAINS = {"ai-rss", "ai-news"}
+_FEED_WAIT_BUDGET = 4.5
+_FEED_DOMAINS = {"ai-rss"}
 _PRIORITY_KEYS = {"title", "name", "sectionname", "sourcename", "source", "category", "editiontag", "datelabel", "timelabel", "publishtimelabel"}
 _CACHE_LOCK = threading.Lock()
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT: dict[str, tuple[object, Future[dict[str, str]]]] = {}
+_MD_INFLIGHT: set[str] = set()
 _NO_THINKING_ENDPOINTS: set[tuple[str, str]] = set()
 _REJECTED_UNTIL: dict[str, float] = {}
 _REJECT_TTL_SECONDS = 900.0
+_TRANSLATION_PENDING: contextvars.ContextVar[bool] = contextvars.ContextVar("_TRANSLATION_PENDING", default=False)
 _BG_POOL = ThreadPoolExecutor(max_workers=5, thread_name_prefix="i18n-ed")
 _FEED_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="i18n-feed")
+_MD_FINISH_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="i18n-md-fin")
+
+
+def reset_pending_flag() -> None:
+    _TRANSLATION_PENDING.set(False)
+
+
+def is_translation_pending() -> bool:
+    return bool(_TRANSLATION_PENDING.get())
 _LOG = logging.getLogger(__name__)
 
 TERMS = {
@@ -523,7 +535,7 @@ def _translate_one_batch(
     return out
 
 
-def _translate_chunks(
+def _translate_chunks_with_pending(
     texts,
     domain,
     timeout,
@@ -533,17 +545,18 @@ def _translate_chunks(
     wait_budget: float = _DEFAULT_WAIT_BUDGET,
     persist_chunks: bool = True,
     deadline: float | None = None,
-) -> dict[str, str]:
+    mark_pending: bool = True,
+) -> tuple[dict[str, str], list[Future[dict[str, str]]], list[Future[dict[str, str]]]]:
     if llm_fn is None and ("pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ):
-        return {}
+        return {}, [], []
     ordered = list(texts)
     if not ordered:
-        return {}
+        return {}, [], []
     if llm_fn is not None:
         translated: dict[str, str] = {}
         for batch in _batches(ordered):
             translated.update(_translate_one_batch(batch, domain, timeout, llm_fn))
-        return translated
+        return translated, [], []
 
     # Deduplicate in-flight chunks across concurrent requests and enforce a
     # shared deadline so cold-cache feeds never stall past frontend timeouts.
@@ -591,17 +604,40 @@ def _translate_chunks(
                 _INFLIGHT[k] = (batch_token, fut)
             futures_to_wait.append(fut)
 
-    remaining = max(0.0, deadline - time.monotonic()) if deadline is not None else max(0.1, min(wait_budget, timeout))
+    remaining = max(0.0, deadline - time.monotonic()) if deadline is not None else max(0.0, min(wait_budget, timeout))
     if remaining <= 0.0:
         done = {fut for fut in futures_to_wait if fut.done()}
+        not_done = [fut for fut in futures_to_wait if not fut.done()]
     else:
-        done, _not_done = wait_futures(futures_to_wait, timeout=min(remaining, timeout))
+        done, not_done_set = wait_futures(futures_to_wait, timeout=min(remaining, timeout))
+        not_done = list(not_done_set)
+    if not_done and mark_pending:
+        _TRANSLATION_PENDING.set(True)
     translated = {}
     for fut in done:
         try:
             translated.update(fut.result())
         except Exception:  # noqa: BLE001
             continue
+    return translated, not_done, futures_to_wait
+
+
+def _translate_chunks(
+    texts,
+    domain,
+    timeout,
+    llm_fn,
+    *,
+    cache_path=None,
+    wait_budget: float = _DEFAULT_WAIT_BUDGET,
+    persist_chunks: bool = True,
+    deadline: float | None = None,
+) -> dict[str, str]:
+    translated, _, _ = _translate_chunks_with_pending(
+        texts, domain, timeout, llm_fn,
+        cache_path=cache_path, wait_budget=wait_budget,
+        persist_chunks=persist_chunks, deadline=deadline,
+    )
     return translated
 
 
@@ -622,6 +658,7 @@ def _join_chunks(parts: list[str], translated: dict[str, str]) -> str:
 def translate_texts_to_en(
     texts: list[str], *, domain: str = "general", timeout: float = 25.0,
     cache_path=None, llm_fn: BatchTranslator | None = None, deadline: float | None = None,
+    mark_pending: bool = True,
 ) -> list[str]:
     resolved: dict[str, str] = {}
     for text in texts:
@@ -635,7 +672,10 @@ def translate_texts_to_en(
     cached = _read_cache(unknown, domain, cache_path)
     pending = {source: list(_chunks(source)) for source in unknown if source not in cached}
     chunks = dict.fromkeys(part for parts in pending.values() for part in parts if has_cjk(part))
-    translated = _translate_chunks(chunks, domain, timeout, llm_fn, cache_path=cache_path, persist_chunks=True, deadline=deadline)
+    translated, _, _ = _translate_chunks_with_pending(
+        chunks, domain, timeout, llm_fn,
+        cache_path=cache_path, persist_chunks=True, deadline=deadline, mark_pending=mark_pending,
+    )
     saved = {
         source: _join_chunks(parts, translated)
         for source, parts in pending.items()
@@ -673,9 +713,30 @@ def _markdown_blocks(text: str):
     yield from re.split(r"(\r?\n[ \t]*\r?\n)", text[start:])
 
 
+def _assemble_markdown(blocks, pending, tokens, translated) -> tuple[str, bool]:
+    replacements = {}
+    for masked, parts in pending.items():
+        if all(part in translated or not has_cjk(part) for part in parts):
+            replacements[masked] = _join_chunks(parts, translated)
+    result = []
+    complete = True
+    for block, masked in blocks:
+        target = replacements.get(masked)
+        if masked not in pending:
+            result.append(block)
+        elif target is None or _PLACEHOLDER.findall(masked) != _PLACEHOLDER.findall(target) or _INJECTED_MD_OR_HTML.search(target):
+            result.append(block)
+            complete = False
+        else:
+            restored = _PLACEHOLDER.sub(lambda match: tokens.get(match[0], match[0]), target)
+            result.append(restored)
+    return "".join(result), complete
+
+
 def translate_markdown_to_en(
     text: str, *, domain: str = "article", timeout: float = 25.0,
     cache_path=None, llm_fn: BatchTranslator | None = None, deadline: float | None = None,
+    mark_pending: bool = True,
 ) -> str:
     if not has_cjk(text):
         return text
@@ -707,36 +768,56 @@ def translate_markdown_to_en(
     if not pending:
         return text
     chunks = dict.fromkeys(part for parts in pending.values() for part in parts if has_cjk(part))
-    translated = _translate_chunks(
+    translated, not_done, all_futures = _translate_chunks_with_pending(
         chunks, markdown_domain, timeout, llm_fn,
-        cache_path=cache_path, persist_chunks=False, deadline=deadline,
+        cache_path=cache_path, persist_chunks=False, deadline=deadline, mark_pending=mark_pending,
     )
-    replacements = {}
-    for masked, parts in pending.items():
-        if all(part in translated or not has_cjk(part) for part in parts):
-            replacements[masked] = _join_chunks(parts, translated)
-    result = []
-    complete = True
-    for block, masked in blocks:
-        target = replacements.get(masked)
-        if masked not in pending:
-            result.append(block)
-        elif target is None or _PLACEHOLDER.findall(masked) != _PLACEHOLDER.findall(target) or _INJECTED_MD_OR_HTML.search(target):
-            result.append(block)
-            complete = False
-        else:
-            restored = _PLACEHOLDER.sub(lambda match: tokens.get(match[0], match[0]), target)
-            result.append(restored)
-    combined = "".join(result)
+    combined, complete = _assemble_markdown(blocks, pending, tokens, translated)
     if complete:
         _write_cache({text: combined}, markdown_domain, cache_path)
+    elif llm_fn is None and not_done:
+        # Finish assembling & validating the full Markdown in background so
+        # long articles persist to SQLite once all chunks complete.
+        md_key = _cache_key(markdown_domain, text)
+        with _INFLIGHT_LOCK:
+            should_schedule = md_key not in _MD_INFLIGHT
+            if should_schedule:
+                _MD_INFLIGHT.add(md_key)
+        if should_schedule:
+            def _finish_markdown(
+                futs=list(all_futures),
+                blks=blocks,
+                pend=pending,
+                toks=tokens,
+                src_text=text,
+                md_dom=markdown_domain,
+                cpath=cache_path,
+                key=md_key,
+            ) -> None:
+                try:
+                    wait_futures(futs, timeout=120.0)
+                    merged: dict[str, str] = {}
+                    for fut in futs:
+                        if fut.done():
+                            try:
+                                merged.update(fut.result())
+                            except Exception:  # noqa: BLE001
+                                continue
+                    full_combined, full_complete = _assemble_markdown(blks, pend, toks, merged)
+                    if full_complete:
+                        _write_cache({src_text: full_combined}, md_dom, cpath)
+                finally:
+                    with _INFLIGHT_LOCK:
+                        _MD_INFLIGHT.discard(key)
+
+            _MD_FINISH_POOL.submit(_finish_markdown)
     return combined
 
 
 def translate_payload(
     payload: Any, *, domain: str = "general", skip_keys: set[str] | None = None,
     markdown_keys: set[str] | None = None, timeout: float = 25.0, cache_path=None,
-    llm_fn: BatchTranslator | None = None,
+    llm_fn: BatchTranslator | None = None, wait_budget: float | None = None,
 ) -> Any:
     def normalized(key: str) -> str:
         return key.replace("_", "").lower()
@@ -779,11 +860,15 @@ def translate_payload(
 
     collect(payload)
     plain: dict[str, str] = {**priority_plain, **other_plain}
-    budget = _FEED_WAIT_BUDGET if domain in _FEED_DOMAINS else _DEFAULT_WAIT_BUDGET
-    shared_deadline = time.monotonic() + min(budget, timeout) if llm_fn is None else None
+    default_budget = _FEED_WAIT_BUDGET if domain in _FEED_DOMAINS else _DEFAULT_WAIT_BUDGET
+    effective_budget = default_budget if wait_budget is None else max(0.0, wait_budget)
+    mark_pending = wait_budget is None or effective_budget > 0.0
+    shared_deadline = time.monotonic() + min(effective_budget, timeout) if llm_fn is None else None
     plain.update(zip(plain, translate_texts_to_en(list(plain), domain=domain, timeout=timeout,
-                                                cache_path=cache_path, llm_fn=llm_fn, deadline=shared_deadline)))
+                                                cache_path=cache_path, llm_fn=llm_fn,
+                                                deadline=shared_deadline, mark_pending=mark_pending)))
     for article in articles:
         articles[article] = translate_markdown_to_en(article, domain=domain, timeout=timeout,
-                                                     cache_path=cache_path, llm_fn=llm_fn, deadline=shared_deadline)
+                                                     cache_path=cache_path, llm_fn=llm_fn,
+                                                     deadline=shared_deadline, mark_pending=mark_pending)
     return transform(payload)

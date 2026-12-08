@@ -1,29 +1,55 @@
+import { lazy, Suspense, type ComponentType } from "react";
 import { createBrowserRouter, Navigate, useSearchParams } from "react-router-dom";
+import { Loader2 } from "lucide-react";
 import { Layout } from "@/components/layout/Layout";
-import { DailyReview } from "@/pages/DailyReview";
-import { Intel } from "@/pages/Intel";
-import { Signals } from "@/pages/Signals";
-import { Sectors } from "@/pages/Sectors";
-import { SectorDetail } from "@/pages/SectorDetail";
-import { Debate } from "@/pages/Debate";
-import { Portfolio } from "@/pages/Portfolio";
-import { StockData } from "@/pages/StockData";
-import { Watchlist } from "@/pages/Watchlist";
-import { MyReports } from "@/pages/MyReports";
-import { Notes } from "@/pages/Notes";
-import { Settings } from "@/pages/Settings";
-import { AINews } from "@/pages/AINews";
-import { AIDaily } from "@/pages/AIDaily";
-import { AIDailyItemDetail } from "@/pages/AIDailyItemDetail";
-import { AINewsDetail } from "@/pages/AINewsDetail";
-import { StockDetail } from "@/pages/StockDetail";
-import { IndexDetail } from "@/pages/IndexDetail";
-import { FinanceAiWorkspace } from "@/pages/FinanceAiWorkspace";
-import { AiConversationWorkspace } from "@/pages/AiConversationWorkspace";
-import { FinancialNews } from "@/pages/FinancialNews";
-import { FinancialNewsDetail } from "@/pages/FinancialNewsDetail";
-import { FinancialEventDetail } from "@/pages/FinancialEventDetail";
 import { LandingPage } from "@/pages/LandingPage";
+
+function lazyPage(
+  loader: () => Promise<Record<string, unknown>>,
+  exportName: string,
+) {
+  const Comp = lazy(async () => {
+    const mod = await loader();
+    return { default: mod[exportName] as ComponentType };
+  });
+  return function LazyRoute() {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex min-h-[45vh] items-center justify-center text-muted-foreground">
+            <Loader2 className="h-5 w-5 animate-spin" />
+          </div>
+        }
+      >
+        <Comp />
+      </Suspense>
+    );
+  };
+}
+
+const DailyReview = lazyPage(() => import("@/pages/DailyReview"), "DailyReview");
+const Intel = lazyPage(() => import("@/pages/Intel"), "Intel");
+const Signals = lazyPage(() => import("@/pages/Signals"), "Signals");
+const Sectors = lazyPage(() => import("@/pages/Sectors"), "Sectors");
+const SectorDetail = lazyPage(() => import("@/pages/SectorDetail"), "SectorDetail");
+const Debate = lazyPage(() => import("@/pages/Debate"), "Debate");
+const Portfolio = lazyPage(() => import("@/pages/Portfolio"), "Portfolio");
+const StockData = lazyPage(() => import("@/pages/StockData"), "StockData");
+const Watchlist = lazyPage(() => import("@/pages/Watchlist"), "Watchlist");
+const MyReports = lazyPage(() => import("@/pages/MyReports"), "MyReports");
+const Notes = lazyPage(() => import("@/pages/Notes"), "Notes");
+const Settings = lazyPage(() => import("@/pages/Settings"), "Settings");
+const AINews = lazyPage(() => import("@/pages/AINews"), "AINews");
+const AIDaily = lazyPage(() => import("@/pages/AIDaily"), "AIDaily");
+const AIDailyItemDetail = lazyPage(() => import("@/pages/AIDailyItemDetail"), "AIDailyItemDetail");
+const AINewsDetail = lazyPage(() => import("@/pages/AINewsDetail"), "AINewsDetail");
+const StockDetail = lazyPage(() => import("@/pages/StockDetail"), "StockDetail");
+const IndexDetail = lazyPage(() => import("@/pages/IndexDetail"), "IndexDetail");
+const FinanceAiWorkspace = lazyPage(() => import("@/pages/FinanceAiWorkspace"), "FinanceAiWorkspace");
+const AiConversationWorkspace = lazyPage(() => import("@/pages/AiConversationWorkspace"), "AiConversationWorkspace");
+const FinancialNews = lazyPage(() => import("@/pages/FinancialNews"), "FinancialNews");
+const FinancialNewsDetail = lazyPage(() => import("@/pages/FinancialNewsDetail"), "FinancialNewsDetail");
+const FinancialEventDetail = lazyPage(() => import("@/pages/FinancialEventDetail"), "FinancialEventDetail");
 
 function LegacyResearch() {
   const [params] = useSearchParams();

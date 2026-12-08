@@ -117,12 +117,14 @@ async def _localized_http_error(request: Request, exc: LocalizedHTTPException):
     return await http_exception_handler(request, exc)
 
 
-_MARKDOWN_FIELDS = {"bodyMarkdown", "markdown", "body", "content"}
+_MARKDOWN_FIELDS = {"bodyMarkdown", "markdown", "body", "content", "digest"}
 
 
-def _localized(payload, request: Request | None, domain: str):
+def _localized(payload, request: Request | None, domain: str, *, wait_budget: float | None = None):
     if i18n_translate.resolve_lang(request) == "en":
-        return i18n_translate.translate_payload(payload, domain=domain, markdown_keys=_MARKDOWN_FIELDS)
+        return i18n_translate.translate_payload(
+            payload, domain=domain, markdown_keys=_MARKDOWN_FIELDS, wait_budget=wait_budget
+        )
     return payload
 
 
@@ -181,8 +183,12 @@ app.state.run_manager = RunManager(session_store, _background_runner, Limits(ses
 app.state.run_cleanup_scheduler = RunCleanupScheduler(app.state.run_manager)
 install_auth_routes(app)
 install_conversation_routes(app)
-aihot_client = AihotClient()
-aihot_edition_client = AihotClient(base_url=os.environ.get("AIHOT_BASE_URL") or REPORT_BASE_URL)
+aihot_client = AihotClient(default_reuse_seconds=120, enable_swr=True)
+aihot_edition_client = AihotClient(
+    base_url=os.environ.get("AIHOT_BASE_URL") or REPORT_BASE_URL,
+    default_reuse_seconds=120,
+    enable_swr=True,
+)
 report_archive = ReportArchive()
 aihot_reports = AihotReportClient(report_archive)
 
@@ -198,7 +204,23 @@ app.add_middleware(
     allow_origins=_ORIGINS,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=["X-FT-Translation-Pending"],
 )
+
+
+@app.middleware("http")
+async def _cache_and_i18n_headers(request: Request, call_next):
+    i18n_translate.reset_pending_flag()
+    response = await call_next(request)
+    if i18n_translate.is_translation_pending():
+        response.headers["X-FT-Translation-Pending"] = "1"
+    path = request.url.path
+    if response.status_code == 200:
+        if path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif "text/html" in (response.headers.get("content-type") or ""):
+            response.headers["Cache-Control"] = "no-cache"
+    return response
 
 # 可选鉴权：设了 VR_API_KEY 就要求所有 /api/* 带 `Authorization: Bearer <key>`
 #   （本地自托管不设=开放；公网部署务必设，否则别人能读你的持仓/调你的后端）。
@@ -343,13 +365,31 @@ def ai_rss_sources(urls: list[str] = Query(default=[]), http_request: Request = 
         ]
         localized_sources = list(sources)
         if builtin_indices:
-            translated_builtins = _localized(
-                [sources[idx] for idx in builtin_indices],
-                http_request,
-                "ai-rss",
+            # Localize visible top-3 items per built-in feed within a tight wait budget,
+            # and warm remaining older items asynchronously (wait_budget=0) so RSS loads fast.
+            visible_batch = []
+            overflow_batch = []
+            for idx in builtin_indices:
+                src = sources[idx]
+                if isinstance(src, dict) and isinstance(src.get("items"), list):
+                    items = src["items"]
+                    visible_batch.append({**src, "items": items[:3]})
+                    overflow_batch.append(items[3:])
+                else:
+                    visible_batch.append(src)
+                    overflow_batch.append([])
+            translated_visible = _localized(visible_batch, http_request, "ai-rss", wait_budget=4.5)
+            has_overflow = any(overflow_batch)
+            translated_overflow = (
+                _localized(overflow_batch, http_request, "ai-rss", wait_budget=0.0)
+                if has_overflow
+                else overflow_batch
             )
-            for idx, item in zip(builtin_indices, translated_builtins):
-                localized_sources[idx] = item
+            for idx, vis, extra in zip(builtin_indices, translated_visible, translated_overflow):
+                if isinstance(vis, dict) and isinstance(vis.get("items"), list):
+                    localized_sources[idx] = {**vis, "items": [*vis["items"], *extra]}
+                else:
+                    localized_sources[idx] = vis
     else:
         localized_sources = sources
     return {"sources": localized_sources, "refreshing": rss_catalog.is_refreshing_builtins()}
@@ -1007,7 +1047,7 @@ def financial_news_report_detail(report_key: str, http_request: Request = None):
     detail = financial_daily_service.get_report_detail(report_key)
     if not detail:
         raise LocalizedHTTPException(404, "该金融资讯报道不存在或已过期", 'This financial news report was not found or has expired.')
-    return _localized({"data": detail}, http_request, "financial-news")
+    return _localized({"data": detail}, http_request, "financial-daily")
 
 
 @app.get("/api/finance/news/tracked-events/{story_id}")
@@ -1015,7 +1055,7 @@ def financial_news_tracked_event(story_id: str, http_request: Request = None):
     event = financial_daily_service.get_tracked_event(story_id)
     if not event:
         raise LocalizedHTTPException(404, "该金融事件脉络不存在或已超出追踪周期", 'This tracked event was not found or is outside the tracking period.')
-    return _localized({"data": event}, http_request, "financial-news")
+    return _localized({"data": event}, http_request, "financial-daily")
 
 
 @app.get("/api/signals/gpu-rent")
@@ -1028,10 +1068,10 @@ def signals_gpu_rent(http_request: Request = None):
 
 
 @app.post("/api/signals/gpu-rent/refresh")
-def signals_gpu_rent_refresh():
+def signals_gpu_rent_refresh(http_request: Request = None):
     """强制重抓 Vast 现货 + Kalshi 远期（约 10-20s：远期逐档串行限流），更新缓存。"""
     try:
-        return {"data": signals.fetch_gpu_rent()}
+        return _localized({"data": signals.fetch_gpu_rent()}, http_request, "signals")
     except Exception as e:  # noqa: BLE001
         raise LocalizedHTTPException(502, f"GPU 租金信号刷新失败：{e}", 'The GPU rental signal could not be refreshed.') from e
 
@@ -1406,21 +1446,21 @@ def fund_flow(code: str = Query(...)):
 
 
 @app.get("/api/dragon-tiger")
-def dragon_tiger(code: str = Query(...)):
+def dragon_tiger(code: str = Query(...), http_request: Request = None):
     """龙虎榜：该股近期上榜记录 + 买卖席位 + 机构净买（东财）。缓存 30 分钟。"""
     code = _validate(code)
     try:
-        return {"data": _cached("dt", code, 1800, lambda: astock.dragon_tiger_board(code))}
+        return _localized({"data": _cached("dt", code, 1800, lambda: astock.dragon_tiger_board(code))}, http_request, "stock")
     except Exception as e:  # noqa: BLE001
         raise LocalizedHTTPException(502, f"龙虎榜异常：{e}", 'The trading activity rankings are temporarily unavailable.') from e
 
 
 @app.get("/api/lockup")
-def lockup(code: str = Query(...)):
+def lockup(code: str = Query(...), http_request: Request = None):
     """限售解禁日历：历史解禁 + 未来 90 天待解禁（东财）。缓存 30 分钟。"""
     code = _validate(code)
     try:
-        return {"data": _cached("lockup", code, 1800, lambda: astock.lockup_expiry(code))}
+        return _localized({"data": _cached("lockup", code, 1800, lambda: astock.lockup_expiry(code))}, http_request, "stock")
     except Exception as e:  # noqa: BLE001
         raise LocalizedHTTPException(502, f"解禁日历异常：{e}", 'The lockup expiration calendar is temporarily unavailable.') from e
 

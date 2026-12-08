@@ -100,19 +100,41 @@ export function AIDailyItemDetail() {
     }
     const controller = new AbortController();
     let cancelled = false;
+    let pollTimer: number | undefined;
+    let pollCount = 0;
     setLoading(true);
     setError(null);
     const queryLang = bodyLang === "original" ? "original" : siteLang;
-    fetch(apiUrl(`/ai/reports/items/${encodeURIComponent(itemId)}?lang=${queryLang}`), {
-      headers: authHeaders(),
-      signal: controller.signal,
-    })
-      .then(async (res) => {
+    const fetchDetail = () =>
+      fetch(apiUrl(`/ai/reports/items/${encodeURIComponent(itemId)}?lang=${queryLang}`), {
+        headers: authHeaders(),
+        signal: controller.signal,
+      }).then(async (res) => {
         if (!res.ok) throw new Error(res.status === 404 ? t("该资讯详情不存在", "Article details not found") : t("资讯详情暂不可用", "Article details temporarily unavailable"));
-        return res.json() as Promise<AiDailyItemData>;
-      })
-      .then((data) => {
-        if (!cancelled) setDetail(data);
+        const pending = res.headers?.get?.("X-FT-Translation-Pending") === "1";
+        const data = (await res.json()) as AiDailyItemData;
+        return { data, pending };
+      });
+    const schedulePoll = (pending: boolean) => {
+      if (cancelled || !pending || siteLang !== "en" || bodyLang === "original" || pollCount >= 4) return;
+      pollCount += 1;
+      pollTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        void fetchDetail()
+          .then(({ data, pending: stillPending }) => {
+            if (cancelled) return;
+            setDetail(data);
+            schedulePoll(stillPending);
+          })
+          .catch(() => undefined);
+      }, 3500);
+    };
+    fetchDetail()
+      .then(({ data, pending }) => {
+        if (!cancelled) {
+          setDetail(data);
+          schedulePoll(pending);
+        }
       })
       .catch((reason: unknown) => {
         if (cancelled || (reason instanceof Error && reason.name === "AbortError")) return;
@@ -123,6 +145,7 @@ export function AIDailyItemDetail() {
       });
     return () => {
       cancelled = true;
+      window.clearTimeout(pollTimer);
       controller.abort();
     };
   }, [itemId, bodyLang, siteLang, revision]);

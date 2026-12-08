@@ -45,6 +45,11 @@ function mount(api, initialSearch = "") {
             if (!(i in cells)) cells[i] = typeof initial === "function" ? initial() : initial;
             return [cells[i], (v) => { cells[i] = typeof v === "function" ? v(cells[i]) : v; }];
           },
+          useRef(initial) {
+            const i = cursor++;
+            if (!(i in cells)) cells[i] = { current: initial };
+            return cells[i];
+          },
           useEffect(fn, deps) {
             const prev = effects[cursor];
             const changed = !prev || !deps || deps.some((d, idx) => d !== prev.deps?.[idx]);
@@ -60,6 +65,7 @@ function mount(api, initialSearch = "") {
       }
       if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
       if (name === "@/lib/api") return { api };
+      if (name === "@/lib/pageCache") return { getPageCache: () => null, setPageCache: () => {}, clearPageCache: () => {}, markTranslationPending: () => {}, isTranslationPending: () => false };
       if (name === "@/lib/i18n") return { useI18n: () => ({ lang: "zh", isEn: false, setLang: () => {}, toggleLang: () => {}, t: (zh) => zh }) };
       if (name === "react-router-dom") {
         return {
