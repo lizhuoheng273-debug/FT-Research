@@ -278,6 +278,27 @@ test('AISubscriptionFeed shows WeChat-style green-dot update strip only when fee
   assert.equal(exports.sourceHasUpdate(updatedFresh, seenAll, now), false);
 });
 
+test('formatReadableTime converts raw ISO UTC timestamps into clean local bilingual labels', async () => {
+  const fmtSource = compile(await readFile(new URL('../src/lib/dateFormat.ts', import.meta.url), 'utf8'));
+  const exports = {};
+  vm.runInNewContext(fmtSource, { exports, Date });
+  const now = new Date(2026, 11, 10, 16, 30, 0); // Dec 10, 2026 16:30 local
+  const todayLocal = new Date(2026, 11, 10, 13, 56, 40).toISOString();
+  const yesterdayLocal = new Date(2026, 11, 9, 19, 30, 2).toISOString();
+  const earlierLocal = new Date(2026, 10, 5, 9, 5, 0).toISOString();
+  const prevYearLocal = new Date(2025, 11, 1, 8, 0, 0).toISOString();
+
+  assert.equal(exports.formatReadableTime(todayLocal, 'zh', '', now), '今天 13:56');
+  assert.equal(exports.formatReadableTime(todayLocal, 'en', '', now), 'Today 13:56');
+  assert.equal(exports.formatReadableTime(yesterdayLocal, 'zh', '', now), '昨天 19:30');
+  assert.equal(exports.formatReadableTime(yesterdayLocal, 'en', '', now), 'Yesterday 19:30');
+  assert.equal(exports.formatReadableTime(earlierLocal, 'zh', '', now), '11-05 09:05');
+  assert.equal(exports.formatReadableTime(earlierLocal, 'en', '', now), 'Nov 5, 09:05');
+  assert.equal(exports.formatReadableTime(prevYearLocal, 'zh', '', now), '2025-12-01 08:00');
+  assert.equal(exports.formatReadableTime('2026-12-10', 'zh', '', now), '2026-12-10');
+  assert.equal(exports.formatReadableTime(null, 'zh', '日期未知', now), '日期未知');
+});
+
 test('main English data pages skip pageCache while X-FT-Translation-Pending is set and poll for completion', () => {
   assert.match(aiNewsSource, /hotPending/);
   assert.match(aiNewsSource, /pollAttempt < 8/);

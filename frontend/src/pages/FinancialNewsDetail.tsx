@@ -12,8 +12,9 @@ import {
   type FinancialNewsItem,
   type FinancialReportDetail,
 } from "@/lib/api";
+import { formatReadableTime } from "@/lib/dateFormat";
 import { useI18n } from "@/lib/i18n";
-import { tr } from "@/lib/lang";
+import { getCurrentLang, tr } from "@/lib/lang";
 import { isTranslationPending } from "@/lib/pageCache";
 
 type LegacyStory = FinancialHotRankItem | FinancialNewsItem;
@@ -35,7 +36,7 @@ function adaptLegacy(item: LegacyStory): FinancialReportDetail {
     outline: [],
     marketChart: null,
     publishedAt: item.publishedAt,
-    timeLabel: item.publishedAt ? item.publishedAt.slice(0, 16).replace("T", " ") : tr("近期", "Recent"),
+    timeLabel: item.publishedAt ? formatReadableTime(item.publishedAt, getCurrentLang(), tr("近期", "Recent")) : tr("近期", "Recent"),
     relativeTime: tr("近期", "Recent"),
     sourceName: isHot ? placements[0]?.sourceName || tr("平台热榜", "Trending") : legacy.source || tr("公开来源", "Public source"),
     sourceTier: isHot ? tr("平台要闻", "Headline") : tr("公开报道", "Public report"),

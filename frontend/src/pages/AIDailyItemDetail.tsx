@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { AskAiButton } from "@/components/ui/AskAiButton";
 import { apiUrl, authHeaders } from "@/lib/api";
+import { formatFullLocalTime, formatReadableTime } from "@/lib/dateFormat";
 import { useI18n } from "@/lib/i18n";
 
 interface OutlineEntry {
@@ -254,7 +255,9 @@ export function AIDailyItemDetail() {
                   {detail.publishedAt && (
                     <>
                       <span className="opacity-45">·</span>
-                      <span className="font-mono">{detail.publishedAt}</span>
+                      <span className="font-mono" title={formatFullLocalTime(detail.publishedAt, siteLang)}>
+                        {formatReadableTime(detail.publishedAt, siteLang)}
+                      </span>
                     </>
                   )}
                   {detail.score != null && (

@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowDown, ArrowUp, ExternalLink, EyeOff, GripVertical, 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { formatFullLocalTime, formatReadableTime } from "@/lib/dateFormat";
 import { useI18n } from "@/lib/i18n";
 import { stopDragActivation } from "@/lib/rssInteractions";
 import type { RssSource } from "@/lib/rssSubscriptions";
@@ -56,7 +57,7 @@ export function RssSortableCard({
   onTogglePinned,
   onRemove,
 }: Props) {
-  const { isEn, t } = useI18n();
+  const { lang, isEn, t } = useI18n();
   const {
     attributes,
     listeners,
@@ -133,7 +134,9 @@ export function RssSortableCard({
                 <a {...noDragProps} key={item.id} href={item.originalUrl} target="_blank" rel="noreferrer" onClick={() => onMarkRead?.()} className="block py-2 first:pt-0 last:pb-0 hover:text-primary">
                   <div className="flex items-start justify-between gap-3"><span className="font-medium">{item.title}</span><ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" /></div>
                   {item.summary && <p className="mt-0.5 line-clamp-2 text-sm leading-relaxed text-muted-foreground">{item.summary}</p>}
-                  <p className="mt-1 text-xs text-muted-foreground/70">{item.publishedAt || t("日期未知", "Date unknown")}</p>
+                  <p className="mt-1 text-xs text-muted-foreground/70" title={formatFullLocalTime(item.publishedAt, lang)}>
+                    {formatReadableTime(item.publishedAt, lang, t("日期未知", "Date unknown"))}
+                  </p>
                 </a>
               ))}
               {source.items.length === 0 && <p className="py-2 text-sm text-muted-foreground">{t("暂无缓存内容，后台刷新后会显示最新文章。", "No cached posts yet. Latest articles will appear after background refresh.")}</p>}

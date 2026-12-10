@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { AskAiButton } from "@/components/ui/AskAiButton";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { api, type FinancialTrackedEvent } from "@/lib/api";
+import { formatFullLocalTime, formatReadableTime } from "@/lib/dateFormat";
 import { useI18n } from "@/lib/i18n";
 import { isTranslationPending } from "@/lib/pageCache";
 
@@ -302,7 +303,9 @@ export function FinancialEventDetail() {
                       </div>
                       <div className="flex justify-between">
                         <span className="text-[var(--edition-muted)]">{t("最新更新", "Last updated")}</span>
-                        <span className="font-mono">{event.recordMeta.latestAt}</span>
+                        <span className="font-mono" title={formatFullLocalTime(event.recordMeta.latestAt, lang)}>
+                          {formatReadableTime(event.recordMeta.latestAt, lang)}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-[var(--edition-muted)]">{t("进展节点", "Milestones")}</span>
