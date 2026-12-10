@@ -227,10 +227,55 @@ test('Debate page exposes background persistence, progress steps, error boundary
   assert.match(debatePageSource, /后台/);
 });
 
-test('AISubscriptionFeed displays bilingual update notice above feed cards', () => {
-  assert.match(feedSource, /更新提示：内置媒体与公众号每 30 分钟自动更新一次/);
-  assert.match(feedSource, /Update cadence: built-in feeds and official accounts auto-refresh every 30 min/);
-  assert.match(feedSource, /role="status"/);
+test('AISubscriptionFeed shows WeChat-style green-dot update strip only when feeds have unread updates', async () => {
+  assert.match(feedSource, /updatedSources\.length > 0/);
+  assert.match(feedSource, /bg-emerald-500/);
+  assert.match(feedSource, /markAllRead/);
+  assert.doesNotMatch(feedSource, /更新提示：内置媒体与公众号每 30 分钟自动更新一次/);
+
+  const updatesSource = compile(await readFile(new URL('../src/lib/rssUpdates.ts', import.meta.url), 'utf8'));
+  const exports = {};
+  const store = new Map();
+  vm.runInNewContext(updatesSource, {
+    exports,
+    Date,
+    window: {
+      localStorage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => store.set(k, v),
+      },
+    },
+  });
+  const now = Date.parse('2026-12-10T15:00:00Z');
+  const freshSource = {
+    id: 'jiqizhixin',
+    name: '机器之心',
+    items: [{ id: 'a1', title: 'New AI paper', publishedAt: '2026-12-10T14:00:00Z', originalUrl: 'https://example.com/a1' }],
+  };
+  const oldSource = {
+    id: 'solidot',
+    name: 'Solidot',
+    items: [{ id: 'b1', title: 'Old post', publishedAt: '2026-12-01T10:00:00Z', originalUrl: 'https://example.com/b1' }],
+  };
+
+  // First visit: within 24h has green dot, older than 24h does not
+  assert.equal(exports.sourceHasUpdate(freshSource, {}, now), true);
+  assert.equal(exports.sourceHasUpdate(oldSource, {}, now), false);
+
+  // Marking as read removes the green dot
+  const seen1 = exports.markSourceSeen({}, freshSource, now);
+  assert.equal(exports.sourceHasUpdate(freshSource, seen1, now), false);
+
+  // When a newer article arrives, the green dot reappears
+  const updatedFresh = {
+    ...freshSource,
+    items: [{ id: 'a2', title: 'Newer AI paper', publishedAt: '2026-12-10T14:30:00Z', originalUrl: 'https://example.com/a2' }, ...freshSource.items],
+  };
+  assert.equal(exports.sourceHasUpdate(updatedFresh, seen1, now), true);
+
+  // Mark all read clears every updated feed
+  const seenAll = exports.markAllSourcesSeen(seen1, [updatedFresh, oldSource], now);
+  assert.equal(exports.sourceHasUpdate(updatedFresh, seenAll, now), false);
 });
 
 test('main English data pages skip pageCache while X-FT-Translation-Pending is set and poll for completion', () => {

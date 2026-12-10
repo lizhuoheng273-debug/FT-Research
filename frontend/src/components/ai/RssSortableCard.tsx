@@ -14,12 +14,14 @@ interface Props {
   isCustom: boolean;
   isRefreshing: boolean;
   isPinned: boolean;
+  hasUpdate?: boolean;
   managing: boolean;
   selected: boolean;
   refreshMessage?: string;
   highlighted?: boolean;
   dragDisabled?: boolean;
   onSelectedChange: () => void;
+  onMarkRead?: () => void;
   onRefresh: () => void;
   onMove: (direction: -1 | 1) => void;
   onTogglePinned: () => void;
@@ -41,12 +43,14 @@ export function RssSortableCard({
   isCustom,
   isRefreshing,
   isPinned,
+  hasUpdate = false,
   managing,
   selected,
   refreshMessage,
   highlighted = false,
   dragDisabled = false,
   onSelectedChange,
+  onMarkRead,
   onRefresh,
   onMove,
   onTogglePinned,
@@ -107,6 +111,13 @@ export function RssSortableCard({
           <div className="min-w-0 sm:flex-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
+                {hasUpdate && (
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+                    title={t("有新更新", "New update")}
+                    aria-label={t("有新更新", "New update")}
+                  />
+                )}
                 <h3 className="truncate font-semibold">{source.name}</h3>
                 {isPinned && <Pin className="h-3.5 w-3.5 shrink-0 fill-current text-primary" aria-label={t("已置顶", "Pinned")} />}
               </div>
@@ -119,7 +130,7 @@ export function RssSortableCard({
             {source.error && <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><AlertTriangle className="h-3.5 w-3.5" />{source.error}</p>}
             <div {...noDragProps} className="mt-3 divide-y divide-border/40">
               {source.items.slice(0, 3).map((item) => (
-                <a {...noDragProps} key={item.id} href={item.originalUrl} target="_blank" rel="noreferrer" className="block py-2 first:pt-0 last:pb-0 hover:text-primary">
+                <a {...noDragProps} key={item.id} href={item.originalUrl} target="_blank" rel="noreferrer" onClick={() => onMarkRead?.()} className="block py-2 first:pt-0 last:pb-0 hover:text-primary">
                   <div className="flex items-start justify-between gap-3"><span className="font-medium">{item.title}</span><ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" /></div>
                   {item.summary && <p className="mt-0.5 line-clamp-2 text-sm leading-relaxed text-muted-foreground">{item.summary}</p>}
                   <p className="mt-1 text-xs text-muted-foreground/70">{item.publishedAt || t("日期未知", "Date unknown")}</p>
