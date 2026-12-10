@@ -31,6 +31,7 @@ import astock
 import chat as chat_layer
 import cli_runtime
 import debate as debate_layer
+import debate_jobs as debate_jobs_layer
 import gstock
 import newsradar
 import portfolio as pf
@@ -101,6 +102,7 @@ async def lifespan(_app: FastAPI):
     finally:
         getattr(_app.state, "run_cleanup_scheduler", None) and _app.state.run_cleanup_scheduler.stop()
         getattr(_app.state, "run_manager", None) and _app.state.run_manager.shutdown()
+        getattr(_app.state, "debate_jobs", None) and _app.state.debate_jobs.shutdown()
         financial_daily_scheduler.stop()
         financial_news_scheduler.stop()
         market_review_scheduler.stop()
@@ -181,6 +183,7 @@ def _background_runner(run, control):
 
 app.state.run_manager = RunManager(session_store, _background_runner, Limits(session_store), clock=session_store.clock)
 app.state.run_cleanup_scheduler = RunCleanupScheduler(app.state.run_manager)
+app.state.debate_jobs = debate_jobs_layer.DebateJobManager()
 install_auth_routes(app)
 install_conversation_routes(app)
 aihot_client = AihotClient(default_reuse_seconds=120, enable_swr=True)
@@ -378,7 +381,7 @@ def ai_rss_sources(urls: list[str] = Query(default=[]), http_request: Request = 
                 else:
                     visible_batch.append(src)
                     overflow_batch.append([])
-            translated_visible = _localized(visible_batch, http_request, "ai-rss", wait_budget=4.5)
+            translated_visible = _localized(visible_batch, http_request, "ai-rss", wait_budget=i18n_translate._FEED_WAIT_BUDGET)
             has_overflow = any(overflow_batch)
             translated_overflow = (
                 _localized(overflow_batch, http_request, "ai-rss", wait_budget=0.0)
@@ -746,6 +749,122 @@ class DebateReq(BaseModel):
     lang: Literal["zh", "en"] | None = None
 
 
+class DebateJobCreateReq(BaseModel):
+    code: str
+    rounds: int = 1
+    stockName: str = ""
+    lang: Literal["zh", "en"] | None = None
+
+
+def _debate_principal_id(request: Request | None, *, require_csrf: bool = False) -> str:
+    auth_enabled = request is not None and getattr(request.app.state, "auth", None) is not None
+    if not auth_enabled:
+        return "local"
+    assert request is not None
+    if require_csrf:
+        enforce_write_csrf(request)
+    return require_principal(request).id
+
+
+def _debate_jobs_manager(request: Request | None) -> debate_jobs_layer.DebateJobManager:
+    manager = getattr(request.app.state, "debate_jobs", None) if request is not None else None
+    if manager is None:
+        manager = app.state.debate_jobs
+    return manager
+
+
+@app.post("/api/debate/jobs", status_code=202)
+def create_debate_job(req: DebateJobCreateReq, request: Request = None):  # type: ignore[assignment]
+    """Create a background Bull vs. Bear debate job that survives page navigation."""
+    lang = i18n_translate.resolve_lang(request, req.lang)
+    if request is not None:
+        request.state.response_lang = lang
+    code = _validate(req.code)
+    cfg = glm_config.load_glm_config()
+    if not cfg.get("apiKey"):
+        raise LocalizedHTTPException(400, "尚未配置后台 GLM，请先在后端配置 GLM_API_KEY", 'The server-side GLM model is not configured. Set GLM_API_KEY on the server.')
+    principal_id = _debate_principal_id(request, require_csrf=True)
+    public_demo = os.environ.get("FT_PUBLIC_DEMO", "false").lower() in {"1", "true", "yes"}
+    before_admit = None
+    if public_demo and request is not None and getattr(request.app.state, "auth", None) is not None:
+        principal = require_principal(request)
+        client_ip = request.client.host if request.client else "unknown"
+        limiter = Limits(request.app.state.auth.store)
+
+        def _reserve_quota() -> None:
+            limiter.reserve_question(principal)
+            limiter.reserve(principal, client_ip)
+
+        before_admit = _reserve_quota
+    rounds = 2 if req.rounds >= 2 else 1
+    try:
+        job = _debate_jobs_manager(request).submit(
+            principal_id,
+            cfg,
+            code,
+            rounds,
+            stock_name=req.stockName,
+            lang=lang,
+            before_admit=before_admit,
+        )
+    except LimitExceeded as exc:
+        raise LocalizedHTTPException(429, str(exc), english_message(str(exc), "The usage limit has been reached. Please try again later.")) from exc
+    return {"job": job}
+
+
+@app.get("/api/debate/jobs/latest")
+def get_latest_debate_job(request: Request = None):  # type: ignore[assignment]
+    principal_id = _debate_principal_id(request, require_csrf=False)
+    return {"job": _debate_jobs_manager(request).latest(principal_id)}
+
+
+@app.get("/api/debate/jobs/{job_id}")
+def get_debate_job(job_id: str, request: Request = None):  # type: ignore[assignment]
+    principal_id = _debate_principal_id(request, require_csrf=False)
+    job = _debate_jobs_manager(request).get(principal_id, job_id)
+    if job is None:
+        raise LocalizedHTTPException(404, "辩论任务不存在", "Debate job not found.")
+    return {"job": job}
+
+
+@app.get("/api/debate/jobs/{job_id}/events")
+def stream_debate_job_events(job_id: str, after: int = Query(0, ge=0), request: Request = None):  # type: ignore[assignment]
+    principal_id = _debate_principal_id(request, require_csrf=False)
+    manager = _debate_jobs_manager(request)
+    try:
+        events = manager.open_event_stream(principal_id, job_id, after=after, heartbeat_seconds=2.0)
+    except KeyError as exc:
+        raise LocalizedHTTPException(404, "辩论任务不存在", "Debate job not found.") from exc
+
+    async def stream():
+        import asyncio
+        end = object()
+        try:
+            while True:
+                event = await asyncio.to_thread(next, events, end)
+                if event is end:
+                    break
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+        finally:
+            close = getattr(events, "close", None)
+            if close:
+                try:
+                    close()
+                except Exception:
+                    pass
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+@app.post("/api/debate/jobs/{job_id}/cancel")
+def cancel_debate_job(job_id: str, request: Request = None):  # type: ignore[assignment]
+    principal_id = _debate_principal_id(request, require_csrf=True)
+    job = _debate_jobs_manager(request).cancel(principal_id, job_id)
+    if job is None:
+        raise LocalizedHTTPException(404, "辩论任务不存在", "Debate job not found.")
+    return {"job": job}
+
+
 @app.post("/api/debate")
 def debate(req: DebateReq, request: Request = None):  # type: ignore[assignment]
     """多空辩论：后端先拉客观事实底稿，再让多方 / 空方 / 中立主持依次发言，**流式** NDJSON。
@@ -941,10 +1060,10 @@ def radar(http_request: Request = None):
 
 
 @app.post("/api/radar/refresh")
-def radar_refresh():
+def radar_refresh(http_request: Request = None):
     """强制重抓全部 RSS 源（耗时约 20-40s），更新缓存。"""
     try:
-        return {"data": newsradar.fetch_radar()}
+        return _localized({"data": newsradar.fetch_radar()}, http_request, "radar")
     except Exception as e:  # noqa: BLE001
         raise LocalizedHTTPException(502, f"资讯雷达刷新失败：{e}", 'The news radar could not be refreshed.') from e
 
@@ -1154,13 +1273,13 @@ def global_stock(symbol: str = Query(..., min_length=1, max_length=16), http_req
 
 
 @app.get("/api/global/hk/cashflow")
-def global_hk_cashflow(symbol: str = Query(..., min_length=1, max_length=16)):
+def global_hk_cashflow(symbol: str = Query(..., min_length=1, max_length=16), http_request: Request = None):
     """港股现金流量表（东财域内源 RPT_HKSK_FN_CASHFLOW）：经营/投资/筹资/净增加，多期。symbol 如 00700。"""
     try:
         data = gstock.hk_cashflow(symbol.strip())
         if not data:
             raise LocalizedHTTPException(404, f"未找到港股「{symbol}」的现金流数据（仅港股支持）", 'No cash flow data was found for this Hong Kong stock.')
-        return {"data": data}
+        return _localized({"data": data}, http_request, "stock")
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
@@ -1212,16 +1331,16 @@ _PCT_CACHE: dict = {}
 
 
 @app.get("/api/valuation/percentile")
-def valuation_percentile(code: str = Query(...)):
+def valuation_percentile(code: str = Query(...), http_request: Request = None):
     """PE-TTM / PB 历史分位（近5年）。全站缓存 30 分钟/代码（历史序列日频、变化慢）。"""
     code = _validate(code)
     hit = _PCT_CACHE.get(code)
     if hit and _time.time() - hit[0] < 1800:
-        return {"data": hit[1]}
+        return _localized({"data": hit[1]}, http_request, "stock")
     try:
         data = astock.valuation_percentile(code)
         _PCT_CACHE[code] = (_time.time(), data)
-        return {"data": data}
+        return _localized({"data": data}, http_request, "stock")
     except astock.DependencyMissing as e:
         raise LocalizedHTTPException(501, str(e), 'A required valuation data provider is unavailable.') from e
     except Exception as e:  # noqa: BLE001
@@ -1405,11 +1524,11 @@ def margin(code: str = Query(...)):
 
 
 @app.get("/api/block-trade")
-def block_trade(code: str = Query(...)):
+def block_trade(code: str = Query(...), http_request: Request = None):
     """大宗交易（东财）。缓存 30 分钟。"""
     code = _validate(code)
     try:
-        return {"data": _cached("block", code, 1800, lambda: astock.block_trade(code))}
+        return _localized({"data": _cached("block", code, 1800, lambda: astock.block_trade(code))}, http_request, "stock")
     except Exception as e:  # noqa: BLE001
         raise LocalizedHTTPException(502, f"大宗交易异常：{e}", 'Block trade data is temporarily unavailable.') from e
 
@@ -1425,11 +1544,11 @@ def holders(code: str = Query(...)):
 
 
 @app.get("/api/dividend")
-def dividend(code: str = Query(...)):
+def dividend(code: str = Query(...), http_request: Request = None):
     """分红送转历史（东财）。缓存 30 分钟。"""
     code = _validate(code)
     try:
-        return {"data": _cached("dividend", code, 1800, lambda: astock.dividend_history(code))}
+        return _localized({"data": _cached("dividend", code, 1800, lambda: astock.dividend_history(code))}, http_request, "stock")
     except Exception as e:  # noqa: BLE001
         raise LocalizedHTTPException(502, f"分红送转异常：{e}", 'Dividend history is temporarily unavailable.') from e
 

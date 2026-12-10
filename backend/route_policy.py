@@ -56,7 +56,11 @@ def policy_for(method: str, path: str) -> str:
         return "authenticated"
     if method in {"GET", "POST", "PATCH", "DELETE"} and path.startswith("/api/conversations"):
         return "authenticated"
-    if method == "POST" and path in {"/api/chat", "/api/debate"}:
+    if method == "POST" and path in {"/api/chat", "/api/debate", "/api/debate/jobs"}:
+        return "authenticated"
+    if method == "GET" and (path == "/api/debate/jobs/latest" or re.fullmatch(r"/api/debate/jobs/[^/]+(/events)?", path)):
+        return "authenticated"
+    if method == "POST" and re.fullmatch(r"/api/debate/jobs/[^/]+/cancel", path):
         return "authenticated"
     return "deny"
 

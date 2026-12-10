@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 import {
   Activity, Radar, Swords, Moon, Sun, ChevronsLeft, ChevronsRight, LineChart, Github, UserRound,
@@ -10,6 +10,7 @@ import { storageGet, storageSet } from "@/lib/storage";
 import { AuthGate } from "@/components/auth/AuthGate";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { LanguageToggle } from "@/components/ui/LanguageToggle";
+import { debateStore } from "@/lib/debateStore";
 import { useI18n } from "@/lib/i18n";
 
 // 具名导入：只把 version 打进产物，不会把整个 package.json 塞进 bundle
@@ -35,13 +36,17 @@ export function Layout() {
   const { pathname } = useLocation();
   const { identity, signOut } = useAuth();
   const { isEn, t } = useI18n();
+  const debateRunning = useSyncExternalStore(
+    debateStore.subscribe,
+    () => debateStore.getSnapshot().running,
+    () => false,
+  );
   const stockAiWorkspace = /^\/finance\/stocks\/\d{6}\/ai$/.test(pathname);
   const reportPage = pathname === "/ai/daily" || pathname === "/finance/news";
-  const financeNewsSection = pathname === "/finance/news" || pathname.startsWith("/finance/news/");
   const { dark, toggle } = useDarkMode();
   const [sidebarPreference, setCollapsed] = useState(() => storageGet("vr-sidebar") === "collapsed");
   const [narrowScreen, setNarrowScreen] = useState(() => window.matchMedia("(max-width: 639px)").matches);
-  const compactReport = (pathname === "/ai/daily" || financeNewsSection) && narrowScreen;
+  const compactReport = narrowScreen;
   const collapsed = sidebarPreference || compactReport;
   useEffect(() => {
     storageSet("vr-sidebar", sidebarPreference ? "collapsed" : "expanded");
@@ -92,7 +97,7 @@ export function Layout() {
                   to={to}
                   title={collapsed ? displayLabel : undefined}
                   className={cn(
-                    "flex items-center rounded-lg text-sm transition-colors",
+                    "relative flex items-center rounded-lg text-sm transition-colors",
                     collapsed ? "justify-center p-2.5" : "gap-2.5 px-3 py-2.5",
                     active
                       ? "bg-primary/15 font-medium text-primary shadow-glow"
@@ -100,7 +105,19 @@ export function Layout() {
                   )}
                 >
                   <Icon className="h-4 w-4 shrink-0" />
-                  {!collapsed && displayLabel}
+                  {!collapsed && <span className="flex-1 truncate">{displayLabel}</span>}
+                  {to === "/finance/debate" && debateRunning && (
+                    <span
+                      title={t("多空辩论正在后台运行", "Debate running in background")}
+                      className={cn(
+                        "flex h-2 w-2 shrink-0",
+                        collapsed && "absolute right-1.5 top-1.5",
+                      )}
+                    >
+                      <span className="absolute inline-flex h-2 w-2 animate-ping rounded-full bg-primary opacity-75" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
+                    </span>
+                  )}
                 </Link>
               </div>
             );

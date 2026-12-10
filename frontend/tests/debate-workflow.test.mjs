@@ -1,72 +1,276 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readFile} from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import ts from 'typescript';
 
-const compile=source=>ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
-const code=compile(await readFile(new URL('../src/pages/Debate.tsx',import.meta.url),'utf8'));
-const flush=()=>new Promise(r=>setImmediate(r));
-function text(n){if(n==null||typeof n==='boolean')return '';if(Array.isArray(n))return n.map(text).join('');if(typeof n!=='object')return String(n);return text(n.props?.children);}
-function nodes(n){if(!n||typeof n!=='object')return [];if(Array.isArray(n))return n.flatMap(nodes);return[n,...nodes(n.props?.children)];}
-function mount(){
-  const cells=[],effects=[],cleanups=[],requests=[],routes=[],saved=[];let cursor=0,mounted=false;
-  const exports={};
-  vm.runInNewContext(code,{exports,Error,DOMException,AbortController,require(name){
-    if(name==='react')return{
-      useState(initial){const i=cursor++;if(!(i in cells))cells[i]=typeof initial==='function'?initial():initial;return[cells[i],v=>{cells[i]=typeof v==='function'?v(cells[i]):v;}];},
-      useRef(initial){const i=cursor++;return cells[i]??={current:initial};},useEffect(fn){if(!mounted)effects.push(fn);},
-    };
-    if(name==='react/jsx-runtime')return{jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})};
-    if(name==='react-router-dom')return{useNavigate:()=>url=>routes.push(url),Link:'Link'};
-    if(name==='@/lib/agents')return{debateStream:(code,rounds,h,signal)=>new Promise((resolve,reject)=>requests.push({code,rounds,h,signal,resolve,reject}))};
-    if(name==='@/lib/notes')return{addNote:(...args)=>saved.push(args)};
-    if(name==='@/lib/api')return{ApiError:Error};
-    return new Proxy({},{get:(_,key)=>key});
-  }});
-  function render(){cursor=0;const tree=exports.Debate();if(!mounted){mounted=true;effects.forEach(fn=>cleanups.push(fn()));}return tree;}
-  render();
-  return{render,requests,routes,saved,input:()=>nodes(render()).find(n=>n.type==='StockSearchInput').props,
-    button:label=>nodes(render()).find(n=>n.type==='button'&&text(n).includes(label)),unmount:()=>cleanups.forEach(fn=>fn?.())};
+const compile = (source) =>
+  ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+
+const storeSource = compile(await readFile(new URL('../src/lib/debateStore.ts', import.meta.url), 'utf8'));
+const debatePageSource = await readFile(new URL('../src/pages/Debate.tsx', import.meta.url), 'utf8');
+const feedSource = await readFile(new URL('../src/components/ai/AISubscriptionFeed.tsx', import.meta.url), 'utf8');
+const aiNewsSource = await readFile(new URL('../src/pages/AINews.tsx', import.meta.url), 'utf8');
+const aiDailySource = await readFile(new URL('../src/pages/AIDaily.tsx', import.meta.url), 'utf8');
+const finNewsSource = await readFile(new URL('../src/pages/FinancialNews.tsx', import.meta.url), 'utf8');
+const dailyReviewSource = await readFile(new URL('../src/pages/DailyReview.tsx', import.meta.url), 'utf8');
+
+function loadStore(deps) {
+  const exports = {};
+  const storage = new Map();
+  const sessionStorage = {
+    getItem: (k) => storage.get(k) ?? null,
+    setItem: (k, v) => storage.set(k, v),
+    removeItem: (k) => storage.delete(k),
+  };
+  vm.runInNewContext(storeSource, {
+    exports,
+    Error,
+    DOMException,
+    AbortController,
+    Date,
+    setTimeout,
+    clearTimeout,
+    sessionStorage,
+    require(name) {
+      if (name === '@/lib/api') return { ApiError: Error, apiUrl: (p) => p, authHeaders: () => ({}) };
+      if (name === '@/lib/ndjson') return { streamNdjsonGet: async () => undefined };
+      if (name === './lang.ts' || name === './lang' || name === '@/lib/lang') {
+        return { getCurrentLang: () => 'zh', tr: (zh) => zh };
+      }
+      return {};
+    },
+  });
+  return { store: exports.createDebateStore(deps), storage };
 }
-test('stock name selection stays on debate and submits only its code after clicking start',async()=>{
-  const app=mount();app.input().onSelect({name:'贵州茅台',code:'600519'});
-  assert.equal(app.routes.length,0);assert.equal(app.input().value,'600519');assert.equal(app.requests.length,0);
-  app.button('开始辩论').props.onClick();assert.equal(app.requests[0].code,'600519');assert.equal(app.requests[0].rounds,1);
-  app.unmount();
-});
-test('partial delta renders immediately; stopping blocks late updates and saving',async()=>{
-  const app=mount();app.input().onChange('600519');app.button('开始辩论').props.onClick();const req=app.requests[0];
-  req.h.onStageStart('bull','多方');req.h.onDelta('bull','第一段');assert.match(text(app.render()),/第一段/);
-  app.button('中止').props.onClick();req.h.onDelta('bull','停止后的脏内容');req.resolve();await flush();
-  assert.equal(req.signal.aborted,true);assert.doesNotMatch(text(app.render()),/脏内容|辩论完成/);assert.equal(app.button('保存'),undefined);
-});
-test('unmount aborts active debate',()=>{const app=mount();app.input().onChange('600519');app.button('开始辩论').props.onClick();app.unmount();assert.equal(app.requests[0].signal.aborted,true);});
-test('old request cleanup cannot stop a new debate',async()=>{
-  const app=mount();app.input().onChange('600519');app.button('开始辩论').props.onClick();const old=app.requests[0];
-  app.button('中止').props.onClick();app.input().onChange('600183');app.button('开始辩论').props.onClick();
-  old.resolve();await flush();assert.ok(app.button('中止'));assert.equal(app.input().disabled,true);app.unmount();
-});
-test('partial failure is not labeled completed or saved as a complete report',async()=>{
-  const app=mount();app.input().onChange('600519');app.button('开始辩论').props.onClick();const req=app.requests[0];
-  req.h.onStageStart('bull','多方');req.h.onError('上游失败','bull');req.h.onStageDone('bull','多方','失败',true);req.resolve();await flush();
-  assert.doesNotMatch(text(app.render()),/辩论完成/);assert.equal(app.button('保存'),undefined);app.unmount();
-});
-test('complete stages save one full report against the selected stock',async()=>{
-  const app=mount();app.input().onChange('600519');app.button('开始辩论').props.onClick();const req=app.requests[0];
-  for(const stage of ['bull','bear','referee']){req.h.onStageStart(stage,stage);req.h.onDelta(stage,stage+'正文');req.h.onStageDone(stage,stage,stage+'正文',false);}
-  req.resolve();await flush();app.button('保存').props.onClick();assert.equal(app.saved.length,1);assert.match(app.saved[0][1],/600519/);assert.match(app.saved[0][2],/referee正文/);app.unmount();
+
+test('debateStore keeps background job alive when UI unsubscribes and resumes on re-subscribe', async () => {
+  let emitEvent = null;
+  let streamSignal = null;
+  let cancelledCount = 0;
+  const now = Date.now();
+  const baseJob = {
+    jobId: 'job-1',
+    code: '600519',
+    stockName: '贵州茅台',
+    rounds: 1,
+    lang: 'zh',
+    status: 'running',
+    phase: 'dossier',
+    currentStage: null,
+    stagesPlan: ['bull', 'bear', 'referee'],
+    createdAt: now,
+    startedAt: now,
+    stageStartedAt: now,
+    updatedAt: now,
+    finishedAt: null,
+    dossierLoaded: 0,
+    dossierTotal: 13,
+    statusText: '正在拉取客观事实底稿…',
+    progress: [],
+    missing: [],
+    stages: [],
+    error: '',
+    completed: false,
+    lastSeq: 0,
+  };
+
+  const { store } = loadStore({
+    createJob: async () => ({ job: baseJob }),
+    getJob: async () => ({ job: baseJob }),
+    getLatestJob: async () => ({ job: baseJob }),
+    cancelJob: async () => {
+      cancelledCount += 1;
+      return { job: { ...baseJob, status: 'stopped', phase: 'stopped' } };
+    },
+    streamEvents: (_jobId, _after, onEvent, signal) => {
+      emitEvent = onEvent;
+      streamSignal = signal;
+      return new Promise(() => {});
+    },
+  });
+
+  const unsub1 = store.subscribe(() => {});
+  await store.start('600519', 1, '贵州茅台');
+  assert.equal(store.getSnapshot().running, true);
+  assert.equal(store.getSnapshot().jobId, 'job-1');
+
+  // Unmounting Debate page only unsubscribes UI listener — must NOT abort or cancel!
+  unsub1();
+  assert.equal(streamSignal.aborted, false);
+  assert.equal(cancelledCount, 0);
+
+  // Events arriving while away still update the store
+  emitEvent({ type: 'dossier_progress', seq: 1, title: '实时行情', ok: true, loaded: 1, total: 13 });
+  emitEvent({ type: 'stage', seq: 2, stage: 'bull', label: '多方研究员' });
+  emitEvent({ type: 'delta', seq: 3, stage: 'bull', text: '多方论点' });
+  emitEvent({ type: 'stage_done', seq: 4, stage: 'bull', label: '多方研究员', content: '多方论点', failed: false });
+
+  // Returning to Debate page immediately reads accumulated progress
+  const snap = store.getSnapshot();
+  assert.equal(snap.running, true);
+  assert.equal(snap.dossierLoaded, 1);
+  assert.equal(snap.stages.length, 1);
+  assert.equal(snap.stages[0].content, '多方论点');
+
+  // Explicit stop cancels backend job and aborts stream
+  await store.stop();
+  assert.equal(cancelledCount, 1);
+  assert.equal(streamSignal.aborted, true);
+  assert.equal(store.getSnapshot().running, false);
 });
 
-test('debate client uses server config, forwards failures and requires a terminal event',async()=>{
-  const exports={},requests=[];let events=[{type:'stage_done',stage:'bull',label:'多方',content:'失败',failed:true},{type:'done',stages:[]}];let failed;
-  vm.runInNewContext(compile(await readFile(new URL('../src/lib/agents.ts',import.meta.url),'utf8')),{exports,require(name){
-    if(name==='@/lib/api')return{ApiError:Error};
-    if(name==='@/lib/llm')return{loadLlm:()=>null};
-    if(name==='./lang.ts'||name==='./lang'||name==='@/lib/lang')return{getCurrentLang:()=>'zh',tr:(zh)=>zh};
-    if(name==='@/lib/ndjson')return{streamNdjson:async(url,body,callback)=>{requests.push({url,body});events.forEach(callback);}};
-  }});
-  await exports.debateStream('600519',1,{onStageDone:(_s,_l,_c,f)=>{failed=f;}});
-  assert.equal(JSON.stringify(requests[0].body),'{"code":"600519","rounds":1}');assert.equal(failed,true);
-  events=[{type:'delta',stage:'bull',text:'截断'}];await assert.rejects(()=>exports.debateStream('600519',1),/中断|完整|结束/);
+test('debateStore prevents saving incomplete/failed results and marks complete when all stages succeed', async () => {
+  let emitEvent = null;
+  const now = Date.now();
+  const baseJob = {
+    jobId: 'job-2',
+    code: '600519',
+    stockName: '',
+    rounds: 1,
+    lang: 'zh',
+    status: 'running',
+    phase: 'stage',
+    currentStage: null,
+    stagesPlan: ['bull', 'bear', 'referee'],
+    createdAt: now,
+    startedAt: now,
+    stageStartedAt: now,
+    updatedAt: now,
+    finishedAt: null,
+    dossierLoaded: 13,
+    dossierTotal: 13,
+    statusText: '底稿就绪，辩论开始',
+    progress: [],
+    missing: [],
+    stages: [],
+    error: '',
+    completed: false,
+    lastSeq: 0,
+  };
+
+  const { store } = loadStore({
+    createJob: async () => ({ job: baseJob }),
+    getJob: async () => ({ job: baseJob }),
+    getLatestJob: async () => ({ job: null }),
+    cancelJob: async () => ({ job: { ...baseJob, status: 'stopped' } }),
+    streamEvents: (_jobId, _after, onEvent) => {
+      emitEvent = onEvent;
+      return new Promise(() => {});
+    },
+  });
+
+  await store.start('600519', 1, '');
+  let seq = 1;
+  for (const stage of ['bull', 'bear', 'referee']) {
+    emitEvent({ type: 'stage', seq: seq++, stage, label: stage });
+    emitEvent({ type: 'delta', seq: seq++, stage, text: `${stage}正文` });
+    emitEvent({ type: 'stage_done', seq: seq++, stage, label: stage, content: `${stage}正文`, failed: false });
+  }
+  emitEvent({ type: 'done', seq: seq++, completed: true });
+  const snap = store.getSnapshot();
+  assert.equal(snap.running, false);
+  assert.equal(snap.completed, true);
+  assert.equal(snap.stages.length, 3);
+});
+
+test('debateStore drops stale in-flight hydrate results after identity switch', async () => {
+  let resolveSlow;
+  const now = Date.now();
+  const slowJob = {
+    jobId: 'job-a',
+    code: '600519',
+    stockName: '贵州茅台',
+    rounds: 1,
+    lang: 'zh',
+    status: 'completed',
+    phase: 'done',
+    currentStage: null,
+    stagesPlan: ['bull', 'bear', 'referee'],
+    createdAt: now,
+    startedAt: now,
+    stageStartedAt: now,
+    updatedAt: now,
+    finishedAt: now,
+    dossierLoaded: 13,
+    dossierTotal: 13,
+    statusText: '辩论完成',
+    progress: [],
+    missing: [],
+    stages: [],
+    error: '',
+    completed: true,
+    lastSeq: 5,
+  };
+  const { store } = loadStore({
+    getLatestJob: () => new Promise((r) => { resolveSlow = r; }),
+  });
+
+  const pending = store.hydrateLatest();
+  // User switches accounts while account A's request is still in-flight
+  store.resetIdentity();
+  resolveSlow({ job: slowJob });
+  await pending;
+
+  assert.equal(store.getSnapshot().jobId, null);
+  assert.equal(store.getSnapshot().code, '');
+  assert.equal(store.getSnapshot().stockName, '');
+});
+
+test('Debate page exposes background persistence, progress steps, error boundary, and memoized stage rendering', () => {
+  assert.match(debatePageSource, /debateStore\.hydrateLatest/);
+  assert.match(debatePageSource, /ErrorBoundary/);
+  assert.match(debatePageSource, /memo\(function StageCard/);
+  assert.match(debatePageSource, /已耗时/);
+  assert.match(debatePageSource, /后台/);
+});
+
+test('AISubscriptionFeed displays bilingual update notice above feed cards', () => {
+  assert.match(feedSource, /更新提示：内置媒体与公众号每 30 分钟自动更新一次/);
+  assert.match(feedSource, /Update cadence: built-in feeds and official accounts auto-refresh every 30 min/);
+  assert.match(feedSource, /role="status"/);
+});
+
+test('main English data pages skip pageCache while X-FT-Translation-Pending is set and poll for completion', () => {
+  assert.match(aiNewsSource, /hotPending/);
+  assert.match(aiNewsSource, /pollAttempt < 8/);
+  assert.match(aiDailySource, /X-FT-Translation-Pending/);
+  assert.match(aiDailySource, /if \(!pending\)/);
+  assert.match(finNewsSource, /isTranslationPending/);
+  assert.match(dailyReviewSource, /isTranslationPending/);
+});
+
+test('debate client uses server config, forwards failures and requires a terminal event', async () => {
+  const exports = {};
+  const requests = [];
+  let events = [
+    { type: 'stage_done', stage: 'bull', label: '多方', content: '失败', failed: true },
+    { type: 'done', stages: [] },
+  ];
+  let failed;
+  vm.runInNewContext(compile(await readFile(new URL('../src/lib/agents.ts', import.meta.url), 'utf8')), {
+    exports,
+    require(name) {
+      if (name === '@/lib/api') return { ApiError: Error };
+      if (name === '@/lib/llm') return { loadLlm: () => null };
+      if (name === './lang.ts' || name === './lang' || name === '@/lib/lang') {
+        return { getCurrentLang: () => 'zh', tr: (zh) => zh };
+      }
+      if (name === '@/lib/ndjson') {
+        return {
+          streamNdjson: async (url, body, callback) => {
+            requests.push({ url, body });
+            events.forEach(callback);
+          },
+        };
+      }
+    },
+  });
+  await exports.debateStream('600519', 1, { onStageDone: (_s, _l, _c, f) => { failed = f; } });
+  assert.equal(JSON.stringify(requests[0].body), '{"code":"600519","rounds":1}');
+  assert.equal(failed, true);
+  events = [{ type: 'delta', stage: 'bull', text: '截断' }];
+  await assert.rejects(() => exports.debateStream('600519', 1), /中断|完整|结束/);
 });

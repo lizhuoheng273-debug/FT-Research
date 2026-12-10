@@ -10,7 +10,7 @@ import { Disclaimer } from "@/components/ui/Disclaimer";
 import { MarketReviewModal } from "@/components/market/MarketReviewModal";
 import { api, type MarketChangeDistribution, type MarketReview, type MarketReviewIndex, type SectorFlow, type ShortTermEmotion, type TurnoverStock } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { getPageCache, setPageCache } from "@/lib/pageCache";
+import { getPageCache, isTranslationPending, setPageCache } from "@/lib/pageCache";
 import { cn } from "@/lib/utils";
 
 type Translate = (zh: string, en: string) => string;
@@ -145,34 +145,50 @@ export function DailyReview() {
   const [error, setError] = useState<string | null>(null);
   const [modal, setModal] = useState<"emotion" | "turnover" | null>(null);
   const requestIdRef = useRef(0);
-  const load = (refresh = false) => {
+  const translationTimerRef = useRef<number | null>(null);
+  const load = (refresh = false, pollAttempt = 0, bypassCache = false) => {
+    if (translationTimerRef.current !== null) {
+      window.clearTimeout(translationTimerRef.current);
+      translationTimerRef.current = null;
+    }
     const requestId = ++requestIdRef.current;
-    const cached = !refresh && typeof getPageCache === "function" ? getPageCache<MarketReview>("market-review", 90_000, lang) : null;
+    const cached = !refresh && !bypassCache && pollAttempt === 0 && typeof getPageCache === "function" ? getPageCache<MarketReview>("market-review", 90_000, lang) : null;
     if (cached) {
       setReview(cached.data);
       setLoading(false);
       if (cached.fresh) return;
-    } else {
+    } else if (pollAttempt === 0 && !bypassCache) {
       setLoading(true);
     }
     setError(null);
+    const reviewPath = `/market/review${refresh ? "?refresh=true" : ""}`;
     (refresh ? api.marketReview(true) : api.marketReview())
       .then((data) => {
-        if (requestId === requestIdRef.current) {
-          setReview(data);
+        if (requestId !== requestIdRef.current) return;
+        setReview(data);
+        const pending = typeof isTranslationPending === "function" && isTranslationPending(reviewPath);
+        if (!pending) {
           if (typeof setPageCache === "function") setPageCache("market-review", data, lang);
+        } else if (lang === "en" && pollAttempt < 8) {
+          translationTimerRef.current = window.setTimeout(() => load(false, pollAttempt + 1), 3000);
         }
       })
-      .catch((reason) => { if (requestId === requestIdRef.current && !cached) setError(reason instanceof Error ? reason.message : t("市场复盘暂不可用", "Market review is temporarily unavailable")); })
-      .finally(() => { if (requestId === requestIdRef.current) setLoading(false); });
+      .catch((reason) => { if (requestId === requestIdRef.current && !cached && pollAttempt === 0) setError(reason instanceof Error ? reason.message : t("市场复盘暂不可用", "Market review is temporarily unavailable")); })
+      .finally(() => { if (requestId === requestIdRef.current && pollAttempt === 0) setLoading(false); });
   };
   useEffect(() => {
     load();
-    return () => { requestIdRef.current += 1; };
+    return () => {
+      requestIdRef.current += 1;
+      if (translationTimerRef.current !== null) {
+        window.clearTimeout(translationTimerRef.current);
+        translationTimerRef.current = null;
+      }
+    };
   }, [lang]);
   useEffect(() => {
     if (!review?.refreshing) return;
-    const timer = window.setTimeout(load, 10000);
+    const timer = window.setTimeout(() => load(false, 0, true), 10000);
     return () => window.clearTimeout(timer);
   }, [review]);
 

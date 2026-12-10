@@ -18,14 +18,38 @@ export async function streamNdjson(
   onEvent: (ev: NdjsonEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  return _consumeNdjson(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders("POST") },
+    body: JSON.stringify(body),
+    credentials: "include",
+    signal,
+  }, onEvent, signal);
+}
+
+/** GET 一个 NDJSON 事件流（用于后台任务续传）。 */
+export async function streamNdjsonGet(
+  url: string,
+  onEvent: (ev: NdjsonEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return _consumeNdjson(url, {
+    method: "GET",
+    headers: { ...authHeaders("GET") },
+    credentials: "include",
+    signal,
+  }, onEvent, signal);
+}
+
+async function _consumeNdjson(
+  url: string,
+  init: RequestInit,
+  onEvent: (ev: NdjsonEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
   let resp: Response;
   try {
-    resp = await fetch(apiUrl(url), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders() },
-      body: JSON.stringify(body),
-      signal,
-    });
+    resp = await fetch(apiUrl(url), init);
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError") throw e;
     throw new ApiError(tr("连接不到后端，请先启动 backend（uvicorn app:app --port 8900）", "Unable to reach the backend service. Please make sure the server is running."), 0);
@@ -68,6 +92,6 @@ export async function streamNdjson(
   } finally {
     signal?.removeEventListener("abort", abort);
     await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    try { reader.releaseLock(); } catch { /* already released */ }
   }
 }

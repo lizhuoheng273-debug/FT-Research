@@ -749,7 +749,17 @@ class RssCatalog:
 
     def refresh_builtins(self) -> list[dict[str, object]]:
         with ThreadPoolExecutor(max_workers=4) as executor:
-            return list(executor.map(self.refresh, self.source_defs))
+            results = list(executor.map(self.refresh, self.source_defs))
+        try:
+            import i18n_translate
+            visible = [
+                {**src, "items": src["items"][:3]} if isinstance(src, dict) and isinstance(src.get("items"), list) else src
+                for src in results
+            ]
+            i18n_translate.prewarm_payload_en(visible, domain="ai-rss")
+        except Exception:  # noqa: BLE001
+            pass
+        return results
 
     def is_refreshing_builtins(self) -> bool:
         return self._bulk_refresh_lock.locked()

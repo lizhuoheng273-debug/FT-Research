@@ -2344,6 +2344,20 @@ class FinancialDailyScheduler:
                 refreshed_this_cycle = True
                 generated.append(ed_key)
 
+        if generated:
+            try:
+                import i18n_translate
+                for ed_key in generated:
+                    ed = self.service.get_edition(ed_key)
+                    if ed:
+                        i18n_translate.prewarm_payload_en(
+                            ed,
+                            domain="financial-daily",
+                            markdown_keys={"bodyMarkdown", "markdown", "body", "content", "digest"},
+                        )
+            except Exception:  # noqa: BLE001
+                pass
+
         hour_key = now_bj.strftime("%Y-%m-%d %H:00")
         if hour_key != self._last_hour_key:
             self.service.record_hourly_heat_snapshots()

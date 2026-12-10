@@ -11,7 +11,7 @@ import {
   type FinancialDailyEditionSummary,
 } from "@/lib/api";
 import { useI18n, type Lang } from "@/lib/i18n";
-import { getPageCache, setPageCache } from "@/lib/pageCache";
+import { getPageCache, isTranslationPending, setPageCache } from "@/lib/pageCache";
 
 const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -195,93 +195,128 @@ export function FinancialNews() {
     }
     setError(null);
 
-    let fallbackList: FinancialDailyEditionSummary[] = cachedList?.data || [];
-    const listPromise = cachedList?.fresh
-      ? Promise.resolve(cachedList.data)
-      : api
-          .financialDailyEditions(controller.signal)
-          .then((list) => {
-            const safeList = Array.isArray(list) ? list : [];
-            if (cancelled) return safeList;
-            fallbackList = safeList;
-            setEditions(safeList);
-            setPageCache(listCacheKey, safeList, lang);
-            return safeList;
-          })
-          .catch(() => fallbackList);
+    const pollTimers: number[] = [];
+    const schedulePoll = (fn: () => void) => {
+      const id = window.setTimeout(fn, 3000);
+      pollTimers.push(id);
+    };
+    const editionApiPath = requestedEditionKey
+      ? `/finance/daily/${encodeURIComponent(requestedEditionKey)}`
+      : `/finance/daily/latest${requestedType ? `?edition=${requestedType}` : ""}`;
+    const listApiPath = "/finance/daily/editions";
+    const calApiPath = "/finance/news/calendar";
 
-    if (!cachedCal?.fresh) {
+    let fallbackList: FinancialDailyEditionSummary[] = cachedList?.data || [];
+    const fetchList = (attempt = 0): Promise<FinancialDailyEditionSummary[]> =>
+      api
+        .financialDailyEditions(controller.signal)
+        .then((list) => {
+          const safeList = Array.isArray(list) ? list : [];
+          if (cancelled) return safeList;
+          fallbackList = safeList;
+          setEditions(safeList);
+          const pending = isTranslationPending(listApiPath);
+          if (!pending) {
+            setPageCache(listCacheKey, safeList, lang);
+          } else if (lang === "en" && attempt < 8) {
+            schedulePoll(() => { if (!cancelled) void fetchList(attempt + 1); });
+          }
+          return safeList;
+        })
+        .catch(() => fallbackList);
+
+    const listPromise = cachedList?.fresh ? Promise.resolve(cachedList.data) : fetchList();
+
+    const fetchCalendar = (attempt = 0) => {
       api
         .financialNewsCalendar(controller.signal)
         .then((cal) => {
-          if (!cancelled && cal) {
-            setCalendar(cal);
+          if (cancelled || !cal) return;
+          setCalendar(cal);
+          const pending = isTranslationPending(calApiPath);
+          if (!pending) {
             setPageCache(calCacheKey, cal, lang);
+          } else if (lang === "en" && attempt < 8) {
+            schedulePoll(() => { if (!cancelled) fetchCalendar(attempt + 1); });
           }
         })
         .catch(() => undefined);
+    };
+    if (!cachedCal?.fresh) {
+      fetchCalendar();
     }
 
     if (cachedEd?.fresh) {
       window.clearTimeout(timeoutId);
       return () => {
         cancelled = true;
+        pollTimers.forEach((id) => window.clearTimeout(id));
         controller.abort();
       };
     }
 
-    const editionReq = requestedEditionKey
-      ? api.financialDailyEdition(requestedEditionKey, controller.signal)
-      : api.financialDailyLatest(requestedType, controller.signal);
+    const fetchEdition = (attempt = 0) => {
+      const editionReq = requestedEditionKey
+        ? api.financialDailyEdition(requestedEditionKey, controller.signal)
+        : api.financialDailyLatest(requestedType, controller.signal);
 
-    editionReq
-      .then((ed) => {
-        if (cancelled) return;
-        if (ed && typeof ed === "object") {
-          setEdition(ed);
-          setPageCache(edCacheKey, ed, lang);
-        } else if (!cachedEd) {
-          setError(t("金融日报数据暂不可用，请重试", "Financial Daily is temporarily unavailable. Please retry."));
-        }
-        setLoading(false);
-      })
-      .catch(async (reason) => {
-        if (cancelled) return;
-        if (cachedEd) {
-          setLoading(false);
-          return;
-        }
-        if (timedOut) {
-          const list = fallbackList.length > 0 ? fallbackList : await listPromise;
+      editionReq
+        .then((ed) => {
           if (cancelled) return;
-          if (Array.isArray(list) && list.length > 0 && !requestedEditionKey) {
-            try {
-              const archived = await api.financialDailyEdition(list[0].editionKey);
-              if (cancelled) return;
-              if (archived && typeof archived === "object") {
-                setEdition(archived);
-                setError(t("最新排刊响应较慢，已先为您展示最近一期归档日报", "Latest edition is taking longer than expected — showing the most recent archive."));
-                setLoading(false);
-                return;
-              }
-            } catch {
-              // Fall through
+          if (ed && typeof ed === "object") {
+            setEdition(ed);
+            const pending = isTranslationPending(editionApiPath);
+            if (!pending) {
+              setPageCache(edCacheKey, ed, lang);
+            } else if (lang === "en" && attempt < 8) {
+              schedulePoll(() => { if (!cancelled) fetchEdition(attempt + 1); });
             }
+          } else if (!cachedEd && attempt === 0) {
+            setError(t("金融日报数据暂不可用，请重试", "Financial Daily is temporarily unavailable. Please retry."));
           }
-          setError(t("加载金融日报超时，请点击重试或从左侧切换往期日报", "Financial Daily request timed out. Please retry or pick an archived edition."));
           setLoading(false);
-          return;
-        }
-        setError(reason instanceof Error ? reason.message : t("金融日报暂不可用", "Financial Daily is unavailable"));
-        setLoading(false);
-      })
-      .finally(() => {
-        window.clearTimeout(timeoutId);
-      });
+        })
+        .catch(async (reason) => {
+          if (cancelled) return;
+          if (attempt > 0) return;
+          if (cachedEd) {
+            setLoading(false);
+            return;
+          }
+          if (timedOut) {
+            const list = fallbackList.length > 0 ? fallbackList : await listPromise;
+            if (cancelled) return;
+            if (Array.isArray(list) && list.length > 0 && !requestedEditionKey) {
+              try {
+                const archived = await api.financialDailyEdition(list[0].editionKey);
+                if (cancelled) return;
+                if (archived && typeof archived === "object") {
+                  setEdition(archived);
+                  setError(t("最新排刊响应较慢，已先为您展示最近一期归档日报", "Latest edition is taking longer than expected — showing the most recent archive."));
+                  setLoading(false);
+                  return;
+                }
+              } catch {
+                // Fall through
+              }
+            }
+            setError(t("加载金融日报超时，请点击重试或从左侧切换往期日报", "Financial Daily request timed out. Please retry or pick an archived edition."));
+            setLoading(false);
+            return;
+          }
+          setError(reason instanceof Error ? reason.message : t("金融日报暂不可用", "Financial Daily is unavailable"));
+          setLoading(false);
+        })
+        .finally(() => {
+          if (attempt === 0) window.clearTimeout(timeoutId);
+        });
+    };
+    fetchEdition();
 
     return () => {
       cancelled = true;
       window.clearTimeout(timeoutId);
+      pollTimers.forEach((id) => window.clearTimeout(id));
       controller.abort();
     };
   }, [requestedEditionKey, requestedType, revision, lang]);

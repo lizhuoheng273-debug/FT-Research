@@ -29,9 +29,9 @@ _CJK = re.compile(r"[\u4e00-\u9fff]")
 _MAX_ITEMS = 16
 _MAX_CHARS = 2800
 _GLM_MAX_ITEMS = 5
-_GLM_MAX_CHARS = 450
-_DEFAULT_WAIT_BUDGET = 10.0
-_FEED_WAIT_BUDGET = 4.5
+_GLM_MAX_CHARS = 1800
+_DEFAULT_WAIT_BUDGET = 12.0
+_FEED_WAIT_BUDGET = 8.0
 _FEED_DOMAINS = {"ai-rss"}
 _PRIORITY_KEYS = {"title", "name", "sectionname", "sourcename", "source", "category", "editiontag", "datelabel", "timelabel", "publishtimelabel"}
 _CACHE_LOCK = threading.Lock()
@@ -42,9 +42,10 @@ _NO_THINKING_ENDPOINTS: set[tuple[str, str]] = set()
 _REJECTED_UNTIL: dict[str, float] = {}
 _REJECT_TTL_SECONDS = 900.0
 _TRANSLATION_PENDING: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("_TRANSLATION_PENDING", default=None)
-_BG_POOL = ThreadPoolExecutor(max_workers=5, thread_name_prefix="i18n-ed")
-_FEED_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="i18n-feed")
+_BG_POOL = ThreadPoolExecutor(max_workers=10, thread_name_prefix="i18n-ed")
+_FEED_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="i18n-feed")
 _MD_FINISH_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="i18n-md-fin")
+_PREWARM_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="i18n-prewarm")
 
 
 def reset_pending_flag() -> list[bool]:
@@ -130,7 +131,42 @@ TERMS = {
     "日本央行": "Bank of Japan",
     "英国央行": "Bank of England",
     "中国国家统计局": "NBS China",
+    "国家统计局": "NBS China",
     "中国人民银行": "PBOC",
+    "证监会": "CSRC",
+    "中国政府网": "State Council (Gov.cn)",
+    "国务院": "State Council",
+    "国家金融监督管理总局": "NFRA",
+    "财政部": "Ministry of Finance",
+    "国家发展改革委": "NDRC",
+    "商务部": "MOFCOM",
+    "国家外汇管理局": "SAFE",
+    "上交所": "SSE",
+    "深交所": "SZSE",
+    "北交所": "BSE",
+    "工业和信息化部": "MIIT",
+    "美国财政部": "U.S. Treasury",
+    "国际清算银行": "BIS",
+    "香港交易所": "HKEX",
+    "香港金管局": "HKMA",
+    "FT中文网": "FT Chinese",
+    "日经中文网": "Nikkei Chinese",
+    "中新网财经": "China News Finance",
+    "经济观察网": "The Economic Observer",
+    "财联社要闻": "CLS Headlines",
+    "东方财富要闻": "Eastmoney Headlines",
+    "英为财情": "Investing.com",
+    "BBC财经": "BBC Business",
+    "海外公司事件与财报": "Global Companies & Earnings",
+    "重磅经济政策、央行与财政动向、国际地缘政局、CPI/PPI/利率及原油黄金美债异动": "Key policy moves, central banks, geopolitics, macro data, yields, oil & gold",
+    "异动的中美港市场整体表现、成交量变化与重要指数走势": "Major CN, US & HK market moves, turnover shifts and key indices",
+    "重点科技与龙头公司重大事件、股价催化与财报分析": "Major tech & industry leaders: catalysts, corporate events and earnings",
+    "刚刚": "Just now",
+    "近5年": "Past 5 Years",
+    "近1年": "Past 1 Year",
+    "近3年": "Past 3 Years",
+    "最新": "Latest",
+    "自定义媒体": "Custom Feed",
     "IT之家": "ITHome",
     "量子位": "QbitAI",
     "机器之心": "Synced",
@@ -206,6 +242,72 @@ TERMS = {
     "电力设备": "Power Equipment",
     "基础化工": "Basic Chemicals",
     "公用事业": "Utilities",
+    "零售": "Retail",
+    "房地产": "Real Estate",
+    "黑色家电": "Consumer Audio & Video",
+    "白色家电": "Major Appliances",
+    "小家电": "Small Appliances",
+    "厨卫电器": "Kitchen & Bath Appliances",
+    "照明设备": "Lighting Equipment",
+    "医疗器械": "Medical Devices",
+    "生物制品": "Biologics",
+    "医疗美容": "Medical Aesthetics",
+    "美容护理": "Beauty & Personal Care",
+    "能源金属": "Energy Metals",
+    "金属新材料": "Advanced Metals",
+    "非金属材料": "Non-Metallic Materials",
+    "其他电子": "Other Electronics",
+    "饮料制造": "Beverages",
+    "食品加工制造": "Food Processing",
+    "通信服务": "Telecom Services",
+    "电网设备": "Power Grid Equipment",
+    "风电设备": "Wind Power Equipment",
+    "其他电源设备": "Other Power Equipment",
+    "电机": "Electric Motors",
+    "汽车整车": "Automakers",
+    "汽车服务": "Auto Services",
+    "汽车服务及其他": "Auto Services & Other",
+    "轨交设备": "Rail Transit Equipment",
+    "工程机械": "Construction Machinery",
+    "专用设备": "Specialized Equipment",
+    "仪器仪表": "Instruments & Meters",
+    "军工电子": "Defense Electronics",
+    "航天装备": "Aerospace Equipment",
+    "航海装备": "Marine Equipment",
+    "地面兵装": "Land Defense",
+    "油气开采及服务": "Oil & Gas Exploration",
+    "炼化及贸易": "Refining & Trading",
+    "煤炭开采加工": "Coal Mining & Processing",
+    "燃气": "Gas Utilities",
+    "环保": "Environmental Services",
+    "环保设备": "Environmental Equipment",
+    "化学原料": "Basic Chemical Materials",
+    "化学纤维": "Chemical Fibers",
+    "农化制品": "Agrochemicals",
+    "塑料": "Plastics",
+    "橡胶": "Rubber",
+    "养殖业": "Livestock & Farming",
+    "种植业与林业": "Crops & Forestry",
+    "农产品加工": "Agricultural Processing",
+    "贸易": "Trading",
+    "物流": "Logistics",
+    "港口航运": "Ports & Shipping",
+    "机场航运": "Airports & Aviation",
+    "旅游及酒店": "Travel & Hotels",
+    "教育": "Education",
+    "影视院线": "Film & Cinema",
+    "游戏": "Gaming",
+    "广告营销": "Advertising & Marketing",
+    "出版": "Publishing",
+    "造纸": "Paper & Packaging",
+    "包装印刷": "Packaging & Printing",
+    "家居用品": "Home Furnishings",
+    "纺织制造": "Textiles",
+    "服装家纺": "Apparel & Home Textiles",
+    "饰品": "Jewelry & Accessories",
+    "多元金融": "Diversified Financials",
+    "综合金融": "Integrated Financials",
+    "保险及其他": "Insurance & Other",
     "宏观": "Macroeconomics",
     "央行": "Central Banks",
     "财报": "Earnings",
@@ -301,6 +403,7 @@ def _cache(path):
 
 
 def _read_cache(texts, domain, path) -> dict[str, str]:
+    is_markdown = domain.endswith(":markdown")
     try:
         with _cache(path) as conn:
             result = {}
@@ -308,8 +411,11 @@ def _read_cache(texts, domain, path) -> dict[str, str]:
                 row = conn.execute(
                     "SELECT en_text FROM translations WHERE cache_key = ?", (_cache_key(domain, source),)
                 ).fetchone()
-                if row:
-                    result[source] = row[0]
+                if not row or not isinstance(row[0], str) or not row[0].strip():
+                    continue
+                if not is_markdown and not _is_usable_english(source, row[0]):
+                    continue
+                result[source] = row[0]
             return result
     except (OSError, sqlite3.Error):
         _LOG.warning("Could not read the English translation cache", exc_info=True)
@@ -334,6 +440,16 @@ _CN_DATE_RE = re.compile(
     r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*[·•]\s*星期([日一二三四五六]))?"
 )
 _CN_MONTH_DAY_RE = re.compile(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+_CN_REL_MIN_RE = re.compile(r"(\d+)\s*分钟前")
+_CN_REL_HOUR_RE = re.compile(r"(\d+)\s*小时前")
+_CN_REL_DAY_RE = re.compile(r"(\d+)\s*天前")
+_CN_TODAY_RE = re.compile(r"今天\s*(\d{1,2}:\d{2})")
+_CN_YESTERDAY_RE = re.compile(r"昨天\s*(\d{1,2}:\d{2})")
+_CN_PAST_YEARS_RE = re.compile(r"近\s*(\d+)\s*年")
+_CN_PAST_DAYS_RE = re.compile(r"近\s*(\d+)\s*[天日]")
+_CN_COUNT_ITEMS_RE = re.compile(r"共\s*(\d+)\s*条")
+_CN_COUNT_STOCKS_RE = re.compile(r"(\d+)\s*家")
+_CN_BOARDS_RE = re.compile(r"(\d+)\s*板")
 _MONTHS_EN = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _WEEKDAYS_EN = {"日": "Sun", "一": "Mon", "二": "Tue", "三": "Wed", "四": "Thu", "五": "Fri", "六": "Sat"}
 
@@ -351,6 +467,8 @@ def _deterministic_en(text: str) -> str | None:
         ("今08:00-今18:00", "08:00–18:00 UTC+8"),
         ("今08:00–18:00", "08:00–18:00 UTC+8"),
         ("今08:00-18:00", "08:00–18:00 UTC+8"),
+        ("（延迟行情）", " (Delayed)"),
+        ("(延迟行情)", " (Delayed)"),
     ):
         if old in candidate:
             candidate = candidate.replace(old, new)
@@ -368,6 +486,16 @@ def _deterministic_en(text: str) -> str | None:
 
     candidate = _CN_DATE_RE.sub(_replace_date, candidate)
     candidate = _CN_MONTH_DAY_RE.sub(_replace_month_day, candidate)
+    candidate = _CN_REL_MIN_RE.sub(r"\1m ago", candidate)
+    candidate = _CN_REL_HOUR_RE.sub(r"\1h ago", candidate)
+    candidate = _CN_REL_DAY_RE.sub(r"\1d ago", candidate)
+    candidate = _CN_TODAY_RE.sub(r"Today \1", candidate)
+    candidate = _CN_YESTERDAY_RE.sub(r"Yesterday \1", candidate)
+    candidate = _CN_PAST_YEARS_RE.sub(r"Past \1 Years", candidate)
+    candidate = _CN_PAST_DAYS_RE.sub(r"Past \1 Days", candidate)
+    candidate = _CN_COUNT_ITEMS_RE.sub(r"\1 items", candidate)
+    candidate = _CN_COUNT_STOCKS_RE.sub(r"\1 stocks", candidate)
+    candidate = _CN_BOARDS_RE.sub(r"\1d", candidate)
     if candidate != text and not has_cjk(candidate):
         return candidate
     return None
@@ -480,22 +608,70 @@ def _parse_batch_json(raw: Any) -> Any:
         raise
 
 
+_PAREN_SHORT_CJK_RE = re.compile(r"[（(]\s*[\u4e00-\u9fff]{1,4}\s*[）)]")
+
+
 def _is_usable_english(source: str, target: str) -> bool:
     cleaned = target.strip()
     if not cleaned or cleaned == source.strip():
         return False
     if not has_cjk(cleaned):
         return True
+    # Only allow short parenthetical proper-name glosses like "Bailing (百灵)" when
+    # the surrounding sentence is otherwise pure English with zero stray CJK.
+    without_gloss = _PAREN_SHORT_CJK_RE.sub("", cleaned)
+    if has_cjk(without_gloss):
+        return False
     src_cjk = len(_CJK.findall(source))
     tgt_cjk = len(_CJK.findall(cleaned))
-    tgt_latin = sum(ch.isascii() and ch.isalpha() for ch in cleaned)
+    tgt_latin = sum(ch.isascii() and ch.isalpha() for ch in without_gloss)
     return tgt_latin >= 10 and tgt_cjk <= 4 and tgt_cjk * 3 < src_cjk
+
+
+def _glm_cleanup_cjk(texts: list[str], domain: str, timeout: float) -> str:
+    config = glm_config.load_glm_config()
+    if not config.get("apiKey"):
+        raise ValueError("GLM is not configured")
+    url = f"{config['baseURL'].rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {config['apiKey']}",
+        "Content-Type": "application/json",
+    }
+    endpoint_key = (url, str(config["model"]))
+    payload: dict[str, Any] = {
+        "model": config["model"],
+        "temperature": 0.0,
+        "max_tokens": 4096,
+        "messages": [
+            {"role": "system", "content": (
+                "Rewrite each supplied string into natural, pure English with ZERO Chinese characters remaining. "
+                f"The content domain is {domain}. Translate or romanize every remaining Chinese name, company, ticker label, or phrase. "
+                "Preserve numbers, identifiers, and placeholders such as FTMDTOKEN0X verbatim. "
+                "Return only a valid JSON string array with the exact same length and order."
+            )},
+            {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
+        ],
+    }
+    if endpoint_key not in _NO_THINKING_ENDPOINTS:
+        payload["thinking"] = {"type": "disabled"}
+    with requests.post(url, headers=headers, json=payload, timeout=timeout) as response:
+        if getattr(response, "status_code", 200) == 400 and "thinking" in payload:
+            _NO_THINKING_ENDPOINTS.add(endpoint_key)
+            payload.pop("thinking", None)
+            with requests.post(url, headers=headers, json=payload, timeout=timeout) as retry_resp:
+                retry_resp.raise_for_status()
+                msg = retry_resp.json()["choices"][0]["message"]
+                return msg.get("content") or msg.get("reasoning_content") or ""
+        response.raise_for_status()
+        msg = response.json()["choices"][0]["message"]
+        return msg.get("content") or msg.get("reasoning_content") or ""
 
 
 def _translate_one_batch(
     batch: list[str], domain: str, timeout: float, llm_fn, *, split_depth: int = 3
 ) -> dict[str, str]:
     out: dict[str, str] = {}
+    raw = ""
     try:
         raw = llm_fn(batch) if llm_fn is not None else _glm_batch(batch, domain, timeout)
         parsed = _parse_batch_json(raw)
@@ -517,9 +693,31 @@ def _translate_one_batch(
                 out.update(_translate_one_batch(batch[:mid], domain, timeout, None, split_depth=split_depth - 1))
                 out.update(_translate_one_batch(batch[mid:], domain, timeout, None, split_depth=split_depth - 1))
             return out
+        residual: list[tuple[str, str]] = []
         for source, target in zip(batch, parsed):
-            if _is_usable_english(source, target):
+            if llm_fn is None and target.strip() and has_cjk(target):
+                # In live GLM mode, proactively try to remove any residual Chinese characters.
+                residual.append((source, target))
+            elif _is_usable_english(source, target):
                 out[source] = target
+        if residual:
+            try:
+                cleaned_raw = _glm_cleanup_cjk([cand for _, cand in residual], domain, min(timeout, 25.0))
+                cleaned_parsed = _parse_batch_json(cleaned_raw)
+                if isinstance(cleaned_parsed, list) and len(cleaned_parsed) == len(residual):
+                    for (source, orig_cand), fixed in zip(residual, cleaned_parsed):
+                        if isinstance(fixed, str) and not has_cjk(fixed) and _is_usable_english(source, fixed):
+                            out[source] = fixed
+                        elif _is_usable_english(source, orig_cand):
+                            out[source] = orig_cand
+                else:
+                    for source, orig_cand in residual:
+                        if _is_usable_english(source, orig_cand):
+                            out[source] = orig_cand
+            except Exception:  # noqa: BLE001
+                for source, orig_cand in residual:
+                    if _is_usable_english(source, orig_cand):
+                        out[source] = orig_cand
     except Exception as exc:  # Model and injected translators share the same fail-open contract.
         if llm_fn is None and len(batch) == 1 and isinstance(exc, json.JSONDecodeError):
             # Single-item batches occasionally return plain English text without JSON brackets.
@@ -881,3 +1079,28 @@ def translate_payload(
                                                      cache_path=cache_path, llm_fn=llm_fn,
                                                      deadline=shared_deadline, mark_pending=mark_pending)
     return transform(payload)
+
+
+def prewarm_payload_en(
+    payload: Any, *, domain: str = "general", markdown_keys: set[str] | None = None
+) -> None:
+    """Best-effort asynchronous warmup of public English translations after a scheduler refresh."""
+    if payload is None or "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    try:
+        if not glm_config.load_glm_config().get("apiKey"):
+            return
+    except Exception:  # noqa: BLE001
+        return
+    snapshot = deepcopy(payload)
+
+    def _run() -> None:
+        try:
+            translate_payload(snapshot, domain=domain, markdown_keys=markdown_keys, wait_budget=0.0)
+        except Exception:  # noqa: BLE001
+            _LOG.debug("Background English prewarm skipped for %s", domain, exc_info=True)
+
+    try:
+        _PREWARM_POOL.submit(_run)
+    except RuntimeError:
+        pass

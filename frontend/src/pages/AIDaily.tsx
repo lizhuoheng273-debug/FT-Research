@@ -30,10 +30,16 @@ const safe = (value?: string) => {
   } catch { return undefined; }
 };
 
-async function request<T>(path: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(apiUrl(path), { headers: authHeaders(), signal });
+async function requestWithPending<T>(path: string, signal: AbortSignal): Promise<{ data: T; pending: boolean }> {
+  const response = await fetch(apiUrl(path), { headers: authHeaders(), signal, credentials: "include" });
   if (!response.ok) throw new Error(response.status === 404 ? tr("该期暂无报告", "No report available for this period") : tr("报告暂不可用", "Report temporarily unavailable"));
-  return response.json() as Promise<T>;
+  const pending = response.headers?.get?.("X-FT-Translation-Pending") === "1";
+  return { data: (await response.json()) as T, pending };
+}
+
+async function request<T>(path: string, signal: AbortSignal): Promise<T> {
+  const { data } = await requestWithPending<T>(path, signal);
+  return data;
 }
 
 function dateText(day?: string, withYear = false, lang: Lang = "zh") {
@@ -307,39 +313,53 @@ export function AIDaily() {
   const key = `${lang}:${kind}:${requested}`;
   useEffect(() => {
     const controller = new AbortController();
+    let pollTimer: number | undefined;
     const cacheKey = `ai-daily:archive:${kind}`;
     const cached = getPageCache<Edition[]>(cacheKey, 180_000, lang);
     if (cached) {
       setArchive({ kind, lang, entries: cached.data });
       if (cached.fresh) return () => controller.abort();
     }
-    void request<{ items: Edition[] }>(`/ai/reports/editions/${kind}`, controller.signal)
-      .then(payload => {
-        if (!controller.signal.aborted) {
+    const fetchArchive = (attempt = 0) => {
+      void requestWithPending<{ items: Edition[] }>(`/ai/reports/editions/${kind}`, controller.signal)
+        .then(({ data: payload, pending }) => {
+          if (controller.signal.aborted) return;
           setArchive({ kind, lang, entries: payload.items });
-          setPageCache(cacheKey, payload.items, lang);
-        }
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
+          if (!pending) {
+            setPageCache(cacheKey, payload.items, lang);
+          } else if (lang === "en" && attempt < 8) {
+            pollTimer = window.setTimeout(() => fetchArchive(attempt + 1), 3000);
+          }
+        })
+        .catch(() => undefined);
+    };
+    fetchArchive();
+    return () => { window.clearTimeout(pollTimer); controller.abort(); };
   }, [kind, lang]);
   useEffect(() => {
     const controller = new AbortController();
+    let pollTimer: number | undefined;
     const cacheKey = `ai-daily:edition:${kind}:${requested}`;
     const cached = getPageCache<{ period: string; report: Report }>(cacheKey, 180_000, lang);
     if (cached) {
       setEdition({ key, ...cached.data });
       if (cached.fresh) return () => controller.abort();
     }
-    void request<{ period: string; report: Report }>(`/ai/reports/editions/${kind}/${encodeURIComponent(requested)}`, controller.signal)
-      .then(payload => {
-        if (!controller.signal.aborted) {
+    const fetchEdition = (attempt = 0) => {
+      void requestWithPending<{ period: string; report: Report }>(`/ai/reports/editions/${kind}/${encodeURIComponent(requested)}`, controller.signal)
+        .then(({ data: payload, pending }) => {
+          if (controller.signal.aborted) return;
           setEdition({ key, ...payload });
-          setPageCache(cacheKey, payload, lang);
-        }
-      })
-      .catch((reason: Error) => { if (!controller.signal.aborted && !cached) setError({ key, text: reason.message }); });
-    return () => controller.abort();
+          if (!pending) {
+            setPageCache(cacheKey, payload, lang);
+          } else if (lang === "en" && attempt < 8) {
+            pollTimer = window.setTimeout(() => fetchEdition(attempt + 1), 3000);
+          }
+        })
+        .catch((reason: Error) => { if (!controller.signal.aborted && !cached && attempt === 0) setError({ key, text: reason.message }); });
+    };
+    fetchEdition();
+    return () => { window.clearTimeout(pollTimer); controller.abort(); };
   }, [kind, requested, key, lang]);
   const active = edition?.key === key ? edition : undefined;
   const currentArchive = archive?.kind === kind && archive?.lang === lang ? archive.entries : [];

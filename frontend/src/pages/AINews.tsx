@@ -51,10 +51,10 @@ export function AINews() {
     controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
     const headers = authHeaders();
     const read = async (path: string) => {
-      const response = await fetch(apiUrl(path), { headers, signal: controller.signal });
+      const response = await fetch(apiUrl(path), { headers, signal: controller.signal, credentials: "include" });
       const body = await response.json();
       if (!response.ok) throw new Error(body.detail || `HTTP ${response.status}`);
-      return body;
+      return { body, pending: response.headers?.get?.("X-FT-Translation-Pending") === "1" };
     };
     const message = (error: unknown, fallback: string) => controller.signal.aborted
       ? t("请求超时，请刷新重试。", "Request timed out. Please refresh and try again.") : error instanceof Error ? error.message : fallback;
@@ -80,30 +80,40 @@ export function AINews() {
     }
     setError(null);
     setRssError(null);
-    const loadHot = async () => {
-      if (cachedHot?.fresh) return;
+    const loadHot = async (pollAttempt = 0) => {
+      if (pollAttempt === 0 && cachedHot?.fresh) return;
       try {
-        const [hot, feed] = await Promise.all([
+        const [hotRes, feedRes] = await Promise.all([
           read("/ai/news/hot-topics"),
           read("/ai/news?mode=selected&window=24h&limit=50"),
         ]);
         if (!isCurrent()) return;
+        const hot = hotRes.body;
+        const feed = feedRes.body;
+        const hotPending = hotRes.pending || feedRes.pending;
         const nextTopics = (hot.items || []).sort((a: HotFeedTopic, b: HotFeedTopic) => a.rank - b.rank).slice(0, 10);
         const nextItems = feed.items || [];
         const nextStale = Boolean(hot.stale || feed.stale);
         setTopics(nextTopics);
         setItems(nextItems);
         setStale(nextStale);
-        setPageCache(hotCacheKey, { topics: nextTopics, items: nextItems, stale: nextStale }, lang);
-      } catch (e) { if (isCurrent() && !cachedHot) setError(message(e, t("AI 热点资讯加载失败", "Failed to load AI trending news"))); }
-      finally { if (isCurrent()) setLoading(false); }
+        if (!hotPending) {
+          setPageCache(hotCacheKey, { topics: nextTopics, items: nextItems, stale: nextStale }, lang);
+        } else if (lang === "en" && pollAttempt < 8) {
+          window.setTimeout(() => {
+            if (!mounted.current || !isCurrent() || controller.signal.aborted) return;
+            void loadHot(pollAttempt + 1);
+          }, 3000);
+        }
+      } catch (e) { if (isCurrent() && !cachedHot && pollAttempt === 0) setError(message(e, t("AI 热点资讯加载失败", "Failed to load AI trending news"))); }
+      finally { if (isCurrent() && pollAttempt === 0) setLoading(false); }
     };
-    const loadRss = async () => {
-      if (cachedRss?.fresh) return;
+    const loadRss = async (pollAttempt = 0) => {
+      if (pollAttempt === 0 && cachedRss?.fresh) return;
       try {
         const customUrls = (subscriptionStateOverride ?? rssSubscriptionState.current).custom.map((source) => `urls=${encodeURIComponent(source.url)}`).join("&");
         const rssPath = `/ai/rss/sources${customUrls ? `?${customUrls}` : ""}`;
-        const response = await fetch(apiUrl(rssPath), { headers, signal: controller.signal });
+        const response = await fetch(apiUrl(rssPath), { headers: pollAttempt === 0 ? headers : authHeaders(), signal: controller.signal, credentials: "include" });
         const rssBody = await response.json();
         if (!response.ok) throw new Error(rssBody.detail || `HTTP ${response.status}`);
         const rssPending = response.headers?.get?.("X-FT-Translation-Pending") === "1";
@@ -114,23 +124,15 @@ export function AINews() {
           setRssBulkRefreshing(Boolean(rssBody.refreshing));
           if (!rssPending) {
             setPageCache(rssCacheKey, { sources: allSources, refreshing: Boolean(rssBody.refreshing) }, lang);
-          } else if (lang === "en") {
+          } else if (lang === "en" && pollAttempt < 8) {
             window.setTimeout(() => {
-              if (!mounted.current || controller.signal.aborted) return;
-              void fetch(apiUrl(rssPath), { headers: authHeaders() })
-                .then((res) => (res.ok ? res.json() : null))
-                .then((freshBody) => {
-                  if (!mounted.current || !freshBody?.sources) return;
-                  const refreshed = filterRssSourcesForSubscriptions(freshBody.sources as RssSource[], rssSubscriptionState.current);
-                  setRssSources((current) => mergeRssSources(current, refreshed));
-                  setPageCache(rssCacheKey, { sources: freshBody.sources as RssSource[], refreshing: Boolean(freshBody.refreshing) }, lang);
-                })
-                .catch(() => undefined);
-            }, 4000);
+              if (!mounted.current || !isCurrent() || controller.signal.aborted) return;
+              void loadRss(pollAttempt + 1);
+            }, 3000);
           }
         }
-      } catch (e) { if (isCurrent() && !cachedRss) setRssError(message(e, t("媒体订阅暂不可用", "Media subscriptions are temporarily unavailable"))); }
-      finally { if (isCurrent()) setRssLoading(false); }
+      } catch (e) { if (isCurrent() && !cachedRss && pollAttempt === 0) setRssError(message(e, t("媒体订阅暂不可用", "Media subscriptions are temporarily unavailable"))); }
+      finally { if (isCurrent() && pollAttempt === 0) setRssLoading(false); }
     };
     try { await Promise.allSettled([loadHot(), loadRss()]); }
     finally { clearTimeout(timeout); }
@@ -250,7 +252,7 @@ export function AINews() {
     {stale && <p className="mb-3 rounded-lg border border-warning/30 bg-warning/5 p-3 text-xs text-muted-foreground">{t("AI HOT 暂时不可用，当前显示本地缓存。", "AI HOT is temporarily unavailable. Showing cached snapshot.")}</p>}
     {error && <p className="mb-3 rounded-lg border border-destructive/30 p-3 text-sm text-destructive">{error}</p>}
     <AIHotFeed topics={topics} items={items} loading={loading} onOpenStory={openStory} onPrefetchStory={prefetchStory} showEvents={false} />
-    <AISubscriptionFeed sources={rssSources} loading={rssLoading} error={rssError} refreshingIds={refreshingIds} refreshMessages={refreshMessages} onRefreshSource={refreshSource} onSourcesChanged={(source, state) => { rssSubscriptionState.current = state; setRssSources((current) => mergeRssSource(current, source)); }} onSubscriptionSourcesChanged={(state, change) => { rssSubscriptionState.current = state; const removedSourceIds = change?.removedSourceIds || []; if (removedSourceIds.length > 0) { rssRefresher.current?.invalidate(removedSourceIds); setRssSources((current) => removeRssSourcesById(current, removedSourceIds)); setRefreshMessages((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removedSourceIds.includes(id)))); setRefreshingIds((current) => current.filter((id) => !removedSourceIds.includes(id))); } void load(state); }} />
+    <AISubscriptionFeed sources={rssSources} loading={rssLoading} error={rssError} bulkRefreshing={rssBulkRefreshing} refreshingIds={refreshingIds} refreshMessages={refreshMessages} onRefreshSource={refreshSource} onSourcesChanged={(source, state) => { rssSubscriptionState.current = state; setRssSources((current) => mergeRssSource(current, source)); }} onSubscriptionSourcesChanged={(state, change) => { rssSubscriptionState.current = state; const removedSourceIds = change?.removedSourceIds || []; if (removedSourceIds.length > 0) { rssRefresher.current?.invalidate(removedSourceIds); setRssSources((current) => removeRssSourcesById(current, removedSourceIds)); setRefreshMessages((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !removedSourceIds.includes(id)))); setRefreshingIds((current) => current.filter((id) => !removedSourceIds.includes(id))); } void load(state); }} />
     {!loading && topics.length === 0 && <p className="mt-4 text-sm text-muted-foreground">{t("暂无热点资讯。", "No trending AI stories right now.")}</p>}
     {itemById.size === 0 && !loading && topics.length > 0 && <p className="mt-2 text-xs text-muted-foreground">{t("部分事件暂未返回摘要，将在详情页补充。", "Some topics do not have inline summaries yet and will load on the detail page.")}</p>}
   </div>;

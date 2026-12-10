@@ -46,6 +46,14 @@ class PostCloseReviewScheduler:
         setter = getattr(self.snapshot_service, "set_brief", None)
         if setter:
             setter(snapshot.get("tradingDate"), result)
+        try:
+            import i18n_translate
+            i18n_translate.prewarm_payload_en(
+                {k: v for k, v in snapshot.items() if k not in {"brief", "briefEn"}},
+                domain="market",
+            )
+        except Exception:  # noqa: BLE001
+            pass
         return result
 
     def start(self) -> None:

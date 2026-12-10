@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { resetConversationIdentity } from "@/hooks/useAiChatSession";
+import { debateStore } from "@/lib/debateStore";
 import {
   getAuthIdentity, heartbeat, login, logout, restoreIdentity, startGuest,
   subscribeIdentityInvalidation, type AuthIdentity,
@@ -21,19 +22,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     void restoreIdentity().then((next) => { if (active) { setIdentity(next); setReady(true); } });
-    const unsubscribe = subscribeIdentityInvalidation(() => { resetConversationIdentity(); setIdentity(null); });
+    const unsubscribe = subscribeIdentityInvalidation(() => { resetConversationIdentity(); debateStore.resetIdentity(); setIdentity(null); });
     return () => { active = false; unsubscribe(); };
   }, []);
   useEffect(() => {
     if (identity?.kind !== "guest") return;
-    const timer = window.setInterval(() => void heartbeat().catch(() => { resetConversationIdentity(); setIdentity(null); }), 15000);
-    return () => window.clearInterval(timer);
+    let active = true;
+    const timer = window.setInterval(() => void heartbeat().catch(() => {
+      if (!active) return;
+      resetConversationIdentity();
+      debateStore.resetIdentity();
+      setIdentity(null);
+    }), 15000);
+    return () => { active = false; window.clearInterval(timer); };
   }, [identity?.id, identity?.kind]);
   const value = useMemo<AuthContextValue>(() => ({
     identity, ready,
-    signIn: async (password) => { const next = await login(password); resetConversationIdentity(); setIdentity(next); },
-    signInGuest: async () => { const result = await startGuest(); resetConversationIdentity(); setIdentity(result.identity); },
-    signOut: async () => { try { await logout(); } finally { resetConversationIdentity(); setIdentity(null); } },
+    signIn: async (password) => { const next = await login(password); resetConversationIdentity(); debateStore.resetIdentity(); setIdentity(next); },
+    signInGuest: async () => { const result = await startGuest(); resetConversationIdentity(); debateStore.resetIdentity(); setIdentity(result.identity); },
+    signOut: async () => { try { await logout(); } finally { resetConversationIdentity(); debateStore.resetIdentity(); setIdentity(null); } },
   }), [identity, ready]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
