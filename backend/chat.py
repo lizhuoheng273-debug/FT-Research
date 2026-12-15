@@ -310,12 +310,22 @@ def _resolve_base(cfg: dict) -> str:
 
 def _call_llm_stream(cfg: dict, messages: list, use_tools: bool):
     _check_base_url(cfg.get("baseURL", ""))
+    base = _resolve_base(cfg)
     payload = {"model": cfg["model"], "messages": messages, "temperature": 0.3, "stream": True}
     if cfg.get("reasoningEffort") in {"low", "high", "max"}:
         payload["reasoning_effort"] = cfg["reasoningEffort"]
+    if isinstance(cfg.get("maxTokens"), int) and cfg["maxTokens"] > 0:
+        payload["max_tokens"] = cfg["maxTokens"]
     if use_tools:
         payload["tools"] = TOOLS
         payload["tool_choice"] = "auto"
+    is_zhipu = (
+        "bigmodel.cn" in base.lower()
+        or "zhipu" in base.lower()
+        or "glm" in str(cfg.get("model") or "").lower()
+    )
+    if cfg.get("disableThinking") and is_zhipu:
+        payload["thinking"] = {"type": "disabled"}
     _stream_log.info(
         "AI request shape: messages=%d input_chars=%d tools=%d",
         len(messages), sum(len(str(m.get("content") or "")) for m in messages),
@@ -323,10 +333,20 @@ def _call_llm_stream(cfg: dict, messages: list, use_tools: bool):
     )
     started = time.monotonic()
     r = requests.post(
-        f"{_resolve_base(cfg)}/chat/completions",
+        f"{base}/chat/completions",
         headers={"Authorization": f"Bearer {cfg['apiKey']}", "Content-Type": "application/json"},
         json=payload, timeout=120, stream=True,
     )
+    if r.status_code == 400 and "thinking" in payload:
+        payload.pop("thinking", None)
+        close = getattr(r, "close", None)
+        if close:
+            close()
+        r = requests.post(
+            f"{base}/chat/completions",
+            headers={"Authorization": f"Bearer {cfg['apiKey']}", "Content-Type": "application/json"},
+            json=payload, timeout=120, stream=True,
+        )
     _stream_log.info("AI stream response headers: %.3fs, status=%s", time.monotonic() - started, r.status_code)
     if r.status_code != 200:
         raise RuntimeError(f"模型接口 HTTP {r.status_code}: {r.text[:300]}")

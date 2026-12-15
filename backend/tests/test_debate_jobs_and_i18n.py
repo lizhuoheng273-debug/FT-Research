@@ -222,3 +222,47 @@ def test_debate_principal_does_not_swallow_csrf_error_when_not_public_demo(monke
         res = client.post("/api/debate/jobs", json={"code": "600519", "rounds": 1})
         assert res.status_code == 403
 
+
+def test_debate_two_round_context_scoping_and_stream_disable_thinking_fallback(monkeypatch):
+    import chat
+    import debate
+    from types import SimpleNamespace
+
+    # Verify _build_messages scopes rebuttal context and trims oversized utterances
+    long_text = "论据" * 2000
+    transcript = [
+        {"stage": "bull", "content": "BULL_" + long_text},
+        {"stage": "bear", "content": "BEAR_" + long_text},
+        {"stage": "bull_rebut", "content": "BULL_REBUT_" + long_text},
+    ]
+    bull_rebut_msgs = debate._build_messages("bull_rebut", "FACTS", transcript[:2])
+    assert "BEAR_" in bull_rebut_msgs[1]["content"]
+    assert "BULL_" not in bull_rebut_msgs[1]["content"]
+    assert len(bull_rebut_msgs[1]["content"]) < 2400
+
+    bear_rebut_msgs = debate._build_messages("bear_rebut", "FACTS", transcript)
+    assert "BULL_" in bear_rebut_msgs[1]["content"]
+    assert "BULL_REBUT_" in bear_rebut_msgs[1]["content"]
+    assert "BEAR_" not in bear_rebut_msgs[1]["content"]
+
+    # Verify _call_llm_stream sends thinking=disabled for GLM and retries cleanly on HTTP 400
+    payloads = []
+
+    def fake_post(url, headers=None, json=None, timeout=None, stream=None):
+        payloads.append(dict(json))
+        if len(payloads) == 1:
+            return SimpleNamespace(status_code=400, text="unsupported thinking", close=lambda: None)
+        return SimpleNamespace(status_code=200, text="", close=lambda: None)
+
+    monkeypatch.setattr(chat.requests, "post", fake_post)
+    resp = chat._call_llm_stream(
+        {"baseURL": "https://open.bigmodel.cn/api/paas/v4", "apiKey": "k", "model": "glm-5.3-flash", "disableThinking": True, "maxTokens": 2400},
+        [{"role": "user", "content": "hi"}],
+        use_tools=False,
+    )
+    assert resp.status_code == 200
+    assert payloads[0]["thinking"] == {"type": "disabled"}
+    assert payloads[0]["max_tokens"] == 2400
+    assert "thinking" not in payloads[1]
+
+

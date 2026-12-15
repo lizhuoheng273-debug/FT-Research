@@ -282,7 +282,7 @@ _COMMON_RULES = """
 - 只能使用底稿里的数据立论。底稿没有的数字一律不许编，需要但缺失的，明确写「该数据缺失」。
 - 每条论点都要标出所依据的具体数据（写清数值），没有数据支撑的直觉判断要标注「无数据支撑」。
 - 不预测股价涨跌与具体价位、不给买卖时机、不给目标价、不给仓位建议、不承诺收益。
-- 用简洁中文，条目化输出。
+- 用简洁中文，条目化输出，直击核心数据与分歧，单次发言控制在 600–900 字以内，避免铺垫套话。
 """
 
 _ROLE_PROMPTS = {
@@ -354,8 +354,25 @@ Provide a one-sentence challenge, three to five risks with supporting figures, a
 }
 
 _COMMON_RULES_EN = """
-Use only the dossier. Cite concrete figures for each claim. Label missing data and unsupported judgments explicitly. Give no price predictions, trading timing, price targets, ratings, sizing recommendations, or return promises. Write all headings, bullets, and remarks in concise professional English, including paraphrases of source material.
+Use only the dossier. Cite concrete figures for each claim. Label missing data and unsupported judgments explicitly. Give no price predictions, trading timing, price targets, ratings, sizing recommendations, or return promises. Keep each response concise (about 300–500 words) with dense evidence and no filler. Write all headings, bullets, and remarks in concise professional English, including paraphrases of source material.
 """
+
+
+_TRANSCRIPT_CAP = 1800
+_STAGE_INPUT_SOURCES: dict[str, set[str]] = {
+    "bull": set(),
+    "bear": {"bull"},
+    "bull_rebut": {"bear"},
+    "bear_rebut": {"bull", "bull_rebut"},
+    "referee": {"bull", "bear", "bull_rebut", "bear_rebut"},
+}
+
+
+def _trim_utterance(text: str, limit: int = _TRANSCRIPT_CAP) -> str:
+    cleaned = (text or "").strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[:limit].rstrip() + "…"
 
 
 def _stage_plan(rounds: int) -> list[str]:
@@ -365,16 +382,18 @@ def _stage_plan(rounds: int) -> list[str]:
 
 
 def _build_messages(stage: str, facts: str, transcript: list[dict], lang: Literal["zh", "en"] = "zh") -> list[dict]:
-    """给某个角色拼消息。底稿始终在 system 里；已产生的发言作为上下文喂进去。"""
+    """给某个角色拼消息。底稿始终在 system 里；仅注入该角色所需的前序发言并做长度控制，避免多轮上下文滚雪球。"""
     english = lang == "en"
     prompt = _ROLE_PROMPTS_EN[stage] + "\n" + _COMMON_RULES_EN if english else _ROLE_PROMPTS[stage]
     system = f"{prompt}\n\n{facts}"
+    allowed = _STAGE_INPUT_SOURCES.get(stage)
+    per_item_cap = 1500 if stage == "referee" and len(transcript) >= 4 else _TRANSCRIPT_CAP
     user_parts = []
     for t in transcript:
-        if stage == "bull" or (stage == "bear" and t["stage"] != "bull"):
-            continue  # 首轮陈述：多方不看任何人，空方只看多方
+        if allowed is not None and t["stage"] not in allowed:
+            continue
         label = f"Remarks by {_STAGE_LABEL_EN[t['stage']]}" if english else f"【{_STAGE_LABEL[t['stage']]}的发言】"
-        user_parts.append(f"{label}\n{t['content']}")
+        user_parts.append(f"{label}\n{_trim_utterance(t['content'], per_item_cap)}")
     if not user_parts:
         return [{"role": "system", "content": system},
                 {"role": "user", "content": "Present your case using the dossier." if english else "请基于底稿开始你的陈述。"}]
@@ -426,8 +445,14 @@ def run_debate_stream(cfg: dict, code: str, rounds: int = 1, control: DebateCont
                 buf.append(content)
                 yield {"type": "delta", "stage": stage, "text": content}
             else:
+                # 多轮辩论含 3-5 次串行模型调用：默认关闭智谱冗长思维链、采用轻量推理与适度长度上限，
+                # 防止默认深度思考在后半轮单阶段耗时 2-4 分钟导致整场超时。
+                stage_cfg = dict(cfg)
+                stage_cfg.setdefault("disableThinking", True)
+                stage_cfg.setdefault("reasoningEffort", "low")
+                stage_cfg.setdefault("maxTokens", 2400)
                 # _call_llm_stream 返回的是上游 Response，需配 _iter_sse_deltas 解析 SSE
-                resp = chat._call_llm_stream(cfg, messages, use_tools=False)
+                resp = chat._call_llm_stream(stage_cfg, messages, use_tools=False)
                 control.bind(resp)
                 if control.stopped.is_set():
                     return

@@ -73,7 +73,7 @@ export interface DebateStoreState {
 
 const ACTIVE_JOB_STORAGE_KEY = "ft-research:active-debate-job-id";
 const DELTA_FLUSH_MS = 60;
-const MAX_RECONNECT_ATTEMPTS = 5;
+const MAX_RECONNECT_ATTEMPTS = 12;
 const RECONNECT_DELAY_MS = 2000;
 
 function defaultStagesPlan(rounds: number): DebateStage[] {
@@ -373,23 +373,26 @@ export function createDebateStore(deps: DebateStoreDeps = {}) {
     const myIdentity = identityEpoch;
     const ctrl = new AbortController();
     streamAbort = ctrl;
+    let receivedEvent = false;
 
     void streamEvents(jobId, state.lastSeq, (ev) => {
       if (myEpoch !== streamEpoch || myIdentity !== identityEpoch || ctrl.signal.aborted) return;
+      receivedEvent = true;
       applyEvent(jobId, ev);
     }, ctrl.signal).then(async () => {
       if (myEpoch !== streamEpoch || myIdentity !== identityEpoch || ctrl.signal.aborted) return;
       if (state.jobId === jobId && state.running) {
+        const nextAttempt = receivedEvent ? 1 : reconnectAttempt + 1;
         // Stream closed cleanly before terminal event — resync snapshot and reconnect if still running
         try {
           const { job } = await getJob(jobId);
           if (myEpoch !== streamEpoch || myIdentity !== identityEpoch) return;
           applyJobSnapshot(job);
           if (job.status === "queued" || job.status === "running") {
-            scheduleReconnect(jobId, reconnectAttempt + 1, myEpoch, myIdentity);
+            scheduleReconnect(jobId, nextAttempt, myEpoch, myIdentity);
           }
         } catch {
-          scheduleReconnect(jobId, reconnectAttempt + 1, myEpoch, myIdentity);
+          scheduleReconnect(jobId, nextAttempt, myEpoch, myIdentity);
         }
       }
     }).catch((err: unknown) => {
@@ -403,7 +406,7 @@ export function createDebateStore(deps: DebateStoreDeps = {}) {
         emit(true);
         return;
       }
-      scheduleReconnect(jobId, reconnectAttempt + 1, myEpoch, myIdentity);
+      scheduleReconnect(jobId, receivedEvent ? 1 : reconnectAttempt + 1, myEpoch, myIdentity);
     });
   };
 

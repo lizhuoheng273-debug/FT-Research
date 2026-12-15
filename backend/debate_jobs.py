@@ -25,6 +25,7 @@ TERMINAL_STATUSES = frozenset({"completed", "failed", "stopped"})
 MAX_JOBS_PER_PRINCIPAL = 10
 COMPLETED_TTL_SECONDS = 2 * 3600
 DEFAULT_JOB_TIMEOUT_SECONDS = 10 * 60
+EXTRA_ROUND_TIMEOUT_SECONDS = 5 * 60
 DEFAULT_QUEUE_SIZE = 6
 
 
@@ -42,13 +43,14 @@ class DebateJobManager:
         max_workers: int = 2,
         queue_size: int = DEFAULT_QUEUE_SIZE,
         clock: Callable[[], float] | None = None,
-        job_timeout_seconds: float = DEFAULT_JOB_TIMEOUT_SECONDS,
+        job_timeout_seconds: float | None = None,
     ) -> None:
         self._stream_fn = stream_fn or debate_layer.run_debate_stream
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="ft-debate")
         self._slots = threading.BoundedSemaphore(max(1, max_workers + max(0, queue_size)))
         self._clock = clock or time.time
-        self._job_timeout_seconds = max(0.05, float(job_timeout_seconds))
+        self._explicit_timeout_seconds = max(0.05, float(job_timeout_seconds)) if job_timeout_seconds is not None else None
+        self._job_timeout_seconds = self._explicit_timeout_seconds or float(DEFAULT_JOB_TIMEOUT_SECONDS)
         self._lock = threading.RLock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._principal_jobs: dict[str, list[str]] = {}
@@ -229,7 +231,12 @@ class DebateJobManager:
                         cond.notify_all()
                 control.cancel(background=True)
 
-            timeout_timer = threading.Timer(self._job_timeout_seconds, _enforce_deadline)
+            effective_timeout = (
+                self._explicit_timeout_seconds
+                if self._explicit_timeout_seconds is not None
+                else float(DEFAULT_JOB_TIMEOUT_SECONDS + max(0, rounds - 1) * EXTRA_ROUND_TIMEOUT_SECONDS)
+            )
+            timeout_timer = threading.Timer(effective_timeout, _enforce_deadline)
             timeout_timer.daemon = True
             timeout_timer.start()
 
